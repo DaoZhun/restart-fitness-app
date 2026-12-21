@@ -9,6 +9,7 @@ if (localPropsFile.exists()) {
 }
 def defaultGoogleClientId = localProps.getProperty('google.client.id', '')
 def defaultGoogleClientSecret = localProps.getProperty('google.client.secret', '')
+def defaultGeminiApiKey = localProps.getProperty('gemini.api.key', '')
 
 android {
     namespace 'com.restart.fitness'
@@ -22,10 +23,11 @@ android {
         applicationId "com.restart.fitness"
         minSdk 26
         targetSdk 36
-        versionCode 2
-        versionName "1.1.0"
+        versionCode 3
+        versionName "1.2.0"
         resValue "string", "default_google_client_id", defaultGoogleClientId
         resValue "string", "default_google_client_secret", defaultGoogleClientSecret
+        resValue "string", "default_gemini_api_key", defaultGeminiApiKey
     }
 
     buildTypes {

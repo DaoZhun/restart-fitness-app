@@ -41,7 +41,7 @@ function defaultState() {
       googleClientId: '',
       googleClientSecret: '',
       geminiApiKey: '',
-      geminiModel: 'gemini-2.5-flash'
+      geminiModel: 'gemini-4-neon'
     },
     logs: {},
     groceryChecked: {},
@@ -1091,10 +1091,10 @@ function handleSyncPillClick() {
 }
 
 async function testGeminiConnection() {
-  showToast('正在测试 Gemini API...');
+  showToast('正在测试 Gemini 4 API...');
   try {
     const reply = await GeminiService.testConnection(state.settings);
-    showToast(`✓ Gemini 连通正常：${reply.slice(0, 20)}`);
+    showToast(`✓ 已连通 (${GeminiService.lastUsedModel})：${reply.slice(0, 16)}`);
   } catch (err) {
     showToast(err.message || '连接失败');
   }
@@ -1342,16 +1342,27 @@ GoogleDriveSync.statusCallback = (st, text) => {
   if (txt) txt.textContent = text;
 };
 
-// Pre-fill built-in Google OAuth credentials from native Android resources if not yet set
+// Pre-fill built-in Google OAuth & Gemini credentials from native Android resources if not yet set
 if (isAndroidNative()) {
   try {
     const defId = window.AndroidBridge.getDefaultGoogleClientId();
     const defSecret = window.AndroidBridge.getDefaultGoogleClientSecret();
+    const defGemini = window.AndroidBridge.getDefaultGeminiApiKey();
+    let changed = false;
     if (!state.settings.googleClientId && defId) {
       state.settings.googleClientId = defId;
       state.settings.googleClientSecret = defSecret || '';
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      changed = true;
     }
+    if (!state.settings.geminiApiKey && defGemini) {
+      state.settings.geminiApiKey = defGemini;
+      changed = true;
+    }
+    if (!state.settings.geminiModel || state.settings.geminiModel === 'gemini-2.5-flash' || state.settings.geminiModel === 'gemini-2.0-flash' || state.settings.geminiModel === 'gemini-2.5-pro') {
+      state.settings.geminiModel = 'gemini-4-neon';
+      changed = true;
+    }
+    if (changed) localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
   } catch (e) {}
 }
 

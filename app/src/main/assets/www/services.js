@@ -102,9 +102,28 @@ const VoiceCoach = {
 // Google Gemini REST API Service (Nutrition Parser & AI Coach)
 // =========================================================
 const GeminiService = {
+  lastUsedModel: '',
+
   endpoint(model, apiKey) {
-    const safeModel = encodeURIComponent(model || 'gemini-2.5-flash');
+    const safeModel = encodeURIComponent(model || 'gemini-4-hydrogen');
     return `https://generativelanguage.googleapis.com/v1beta/models/${safeModel}:generateContent?key=${encodeURIComponent(apiKey)}`;
+  },
+
+  async _postOnce(model, parts, apiKey, jsonMode) {
+    const body = {
+      contents: [{ role: 'user', parts }],
+      generationConfig: { temperature: 0.2 }
+    };
+    if (jsonMode) {
+      body.generationConfig.responseMimeType = 'application/json';
+    }
+    const res = await fetch(this.endpoint(model, apiKey), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+    const data = await res.json().catch(() => ({}));
+    return { ok: res.ok, status: res.status, data };
   },
 
   async callGenerate(parts, settings, jsonMode = false) {
@@ -112,27 +131,28 @@ const GeminiService = {
     if (!apiKey) {
       throw new Error('请先在「设置」页面填入你的 Google Gemini API Key');
     }
-    const body = {
-      contents: [{ role: 'user', parts }],
-      generationConfig: {
-        temperature: 0.2
+    const requested = settings.geminiModel || 'gemini-4-neon';
+    let resp = await this._postOnce(requested, parts, apiKey, jsonMode);
+    let usedModel = requested;
+
+    // If user chose paid-tier Neon/Carbon on a Free-tier key (429 limit:0), gracefully fall back to Gemini 4 Hydrogen
+    if (!resp.ok && resp.status === 429 && (requested === 'gemini-4-neon' || requested === 'gemini-4-carbon')) {
+      const fallback = 'gemini-4-hydrogen';
+      const retry = await this._postOnce(fallback, parts, apiKey, jsonMode);
+      if (retry.ok) {
+        resp = retry;
+        usedModel = fallback;
+        if (window.showToast) window.showToast('Neon 免费层无配额，已自动用 Gemini 4 Hydrogen 完成');
       }
-    };
-    if (jsonMode) {
-      body.generationConfig.responseMimeType = 'application/json';
     }
-    const res = await fetch(this.endpoint(settings.geminiModel, apiKey), {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body)
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      const msg = data?.error?.message || `HTTP ${res.status}`;
-      throw new Error(`Gemini API 请求失败：${msg}`);
+
+    if (!resp.ok) {
+      const msg = resp.data?.error?.message || `HTTP ${resp.status}`;
+      throw new Error(`Gemini API 请求失败 (${usedModel})：${msg}`);
     }
-    const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+    const text = resp.data?.candidates?.[0]?.content?.parts?.[0]?.text;
     if (!text) throw new Error('Gemini 未返回有效内容');
+    this.lastUsedModel = usedModel;
     return text;
   },
 

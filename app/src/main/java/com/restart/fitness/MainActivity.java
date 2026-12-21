@@ -356,6 +356,11 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
         }
 
         @JavascriptInterface
+        public String getDefaultGeminiApiKey() {
+            return getString(R.string.default_gemini_api_key);
+        }
+
+        @JavascriptInterface
         public String getSavedAccessTokenJson() {
             SharedPreferences sp = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
             String token = sp.getString(KEY_ACCESS_TOKEN, "");
