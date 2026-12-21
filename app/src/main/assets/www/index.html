@@ -282,16 +282,18 @@
             <span class="card-sub" id="driveStatusLabel">未连接</span>
           </div>
           <div class="row-meta" style="margin-bottom:10px;">
-            授权返回 App 后会在前台完成令牌交换（不再在浏览器转圈）。数据同步到你的云盘 <code>restart-fitness-sync.json</code>。
+            已升级为 <strong>Android 原生直跳授权</strong>（彻底不再经过 <code>127.0.0.1</code>，无需 Client Secret）。点完允许后由安卓系统直接拉回 App 同步 <code>restart-fitness-sync.json</code>。
           </div>
           <div class="field" style="margin-bottom:10px;">
-            <label>Google OAuth Client ID（桌面应用类型）</label>
+            <label>Google Android OAuth Client ID（已自动预填）</label>
             <input type="text" id="cfgDriveClientId" placeholder="xxxx.apps.googleusercontent.com" oninput="saveSettingQuiet('googleClientId', this.value.trim())" onchange="saveSetting('googleClientId', this.value.trim())" />
           </div>
-          <div class="field" style="margin-bottom:10px;">
-            <label>Google OAuth Client Secret</label>
-            <input type="password" id="cfgDriveClientSecret" placeholder="GOCSPX-..." oninput="saveSettingQuiet('googleClientSecret', this.value.trim())" onchange="saveSetting('googleClientSecret', this.value.trim())" />
-          </div>
+          <details class="clean-details" style="margin-bottom:10px;">
+            <summary>▸ 高级：旧版桌面端 Client Secret（Android 客户端留空即可）</summary>
+            <div class="detail-panel" style="margin-top:6px;">
+              <input type="password" id="cfgDriveClientSecret" placeholder="Android OAuth 客户端无需填写" oninput="saveSettingQuiet('googleClientSecret', this.value.trim())" onchange="saveSetting('googleClientSecret', this.value.trim())" />
+            </div>
+          </details>
           <div style="display:flex; gap:8px; flex-wrap:wrap;">
             <button class="btn btn-primary" style="flex:1;" onclick="connectGoogleDrive()">连接 / 授权 Google 云盘</button>
             <button class="btn" onclick="manualDriveSync()">立即双向同步</button>

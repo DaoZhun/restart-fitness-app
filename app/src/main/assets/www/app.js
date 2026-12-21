@@ -1518,6 +1518,10 @@ window.__onNetworkDiagResult = (rep) => {
   setDiagBox('netDiagOutput', lines.join('\n'), allOk ? 'ok' : 'err');
 };
 
+window.__onNetworkDiagResultB64 = (b64) => {
+  try { window.__onNetworkDiagResult(JSON.parse(decodeB64Utf8(b64))); } catch (e) {}
+};
+
 async function connectGoogleDrive() {
   syncSettingsFromInputs();
   setDiagBox('driveDiagOutput', '正在拉起浏览器进行 Google 授权；点击同意后会自动跳回本 App 前台完成连接...', '');
@@ -1842,17 +1846,20 @@ GoogleDriveSync.statusCallback = (st, text) => {
   if (txt) txt.textContent = text;
 };
 
-// Pre-fill built-in credentials only if provided at build time, and migrate deprecated model names
+// Pre-fill public Android OAuth Client ID and migrate off legacy Desktop OAuth client
 if (isAndroidNative()) {
   try {
     const defId = window.AndroidBridge.getDefaultGoogleClientId();
     const defSecret = window.AndroidBridge.getDefaultGoogleClientSecret();
     const defGemini = window.AndroidBridge.getDefaultGeminiApiKey();
     let changed = false;
-    if (!state.settings.googleClientId && defId) {
+    const isLegacyDesktop = !!(state.settings.googleClientSecret && state.settings.googleClientSecret.startsWith('GOCSPX-'));
+    if ((!state.settings.googleClientId || isLegacyDesktop) && defId) {
       state.settings.googleClientId = defId;
-      state.settings.googleClientSecret = defSecret || '';
+      state.settings.googleClientSecret = '';
       changed = true;
+    } else if (!state.settings.googleClientId && defSecret) {
+      state.settings.googleClientSecret = defSecret;
     }
     if (!state.settings.geminiApiKey && defGemini) {
       state.settings.geminiApiKey = defGemini;
@@ -1872,10 +1879,16 @@ WorkoutMusic.setVolume(state.musicVolume || 0.42);
 applyTheme();
 renderCurrent();
 
-// Foreground OAuth progress & completion handlers
+// Foreground OAuth progress & completion handlers (Base64 UTF-8 safe)
 window.__onAndroidOAuthProgress = (msg) => {
   setDiagBox('driveDiagOutput', `⏳ ${msg}`, '');
   showToast(msg);
+};
+window.__onAndroidOAuthProgressB64 = (b64) => {
+  try { window.__onAndroidOAuthProgress(decodeB64Utf8(b64)); } catch (e) {}
+};
+window.__onAndroidGoogleAuthB64 = (b64) => {
+  try { window.__onAndroidGoogleAuth(JSON.parse(decodeB64Utf8(b64))); } catch (e) {}
 };
 
 window.__onAndroidGoogleAuth = (resp) => {

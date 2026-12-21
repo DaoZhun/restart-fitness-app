@@ -4,35 +4,24 @@
 
 const isAndroidNative = () => !!(window.AndroidBridge && window.AndroidBridge.isAndroidApp && window.AndroidBridge.isAndroidApp());
 
+function decodeB64Utf8(b64) {
+  const bin = atob(b64 || '');
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new TextDecoder('utf-8').decode(bytes);
+}
+window.decodeB64Utf8 = decodeB64Utf8;
+
 // =========================================================
-// Unified HTTP Transport (Native HttpURLConnection on Android, fetch on Web)
+// Unified HTTP Transport (Native HttpURLConnection + Automatic WebView fetch() Fallback)
 // =========================================================
 const NativeHttp = {
   seq: 0,
   pending: {},
 
-  request(url, { method = 'GET', headers = {}, body = '' } = {}) {
-    if (isAndroidNative() && typeof window.AndroidBridge.nativeHttpRequest === 'function') {
-      return new Promise((resolve, reject) => {
-        const reqId = 'req_' + (++this.seq) + '_' + Date.now();
-        const timer = setTimeout(() => {
-          delete this.pending[reqId];
-          reject(new Error('请求超时（18秒）：请检查手机代理是否已放行「重启日志」App 或开启全局/TUN模式'));
-        }, 18000);
-        this.pending[reqId] = { resolve, reject, timer };
-        try {
-          window.AndroidBridge.nativeHttpRequest(reqId, url, method, JSON.stringify(headers || {}), body || '');
-        } catch (e) {
-          clearTimeout(timer);
-          delete this.pending[reqId];
-          reject(e);
-        }
-      });
-    }
-
-    // Standard browser fetch with 18s AbortController timeout
+  _browserFetch(url, { method = 'GET', headers = {}, body = '' } = {}, timeoutMs = 15000) {
     const controller = new AbortController();
-    const tid = setTimeout(() => controller.abort(), 18000);
+    const tid = setTimeout(() => controller.abort(), timeoutMs);
     return fetch(url, {
       method,
       headers,
@@ -45,10 +34,41 @@ const NativeHttp = {
     }).catch((err) => {
       clearTimeout(tid);
       if (err.name === 'AbortError') {
-        throw new Error('网络请求超时（18秒）：请检查当前代理/网络连接');
+        throw new Error('网络请求超时：请检查当前代理/网络连接');
       }
       throw new Error(`网络连接失败：${err.message || err}`);
     });
+  },
+
+  async request(url, opts = {}) {
+    const { method = 'GET', headers = {}, body = '' } = opts;
+    if (isAndroidNative() && typeof window.AndroidBridge.nativeHttpRequest === 'function') {
+      try {
+        return await new Promise((resolve, reject) => {
+          const reqId = 'req_' + (++this.seq) + '_' + Date.now();
+          const timer = setTimeout(() => {
+            delete this.pending[reqId];
+            reject(new Error('原生通道超时（15秒）'));
+          }, 15000);
+          this.pending[reqId] = { resolve, reject, timer };
+          try {
+            window.AndroidBridge.nativeHttpRequest(reqId, url, method, JSON.stringify(headers || {}), body || '');
+          } catch (e) {
+            clearTimeout(timer);
+            delete this.pending[reqId];
+            reject(e);
+          }
+        });
+      } catch (nativeErr) {
+        // Dual-path fallback: try WebView Chromium fetch() in case proxy routes WebView differently
+        try {
+          return await this._browserFetch(url, opts, 12000);
+        } catch (fetchErr) {
+          throw new Error(`${nativeErr.message}；WebView 直连亦失败：${fetchErr.message}`);
+        }
+      }
+    }
+    return await this._browserFetch(url, opts, 15000);
   }
 };
 
@@ -67,6 +87,14 @@ window.__onNativeHttpResult = (reqId, res) => {
   } else {
     item.resolve({ ok: !!res.ok, status: Number(res.status) || 0, text: res.text || '' });
   }
+};
+
+window.__onNativeHttpResultB64 = (b64Id, b64Res) => {
+  try {
+    const reqId = decodeB64Utf8(b64Id);
+    const res = JSON.parse(decodeB64Utf8(b64Res));
+    window.__onNativeHttpResult(reqId, res);
+  } catch (e) {}
 };
 
 // =========================================================

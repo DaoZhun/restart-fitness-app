@@ -250,6 +250,9 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
         super.onDestroy();
     }
 
+    private static final String DEFAULT_ANDROID_CLIENT_ID = "89665057727-3t1atvmtd3ojfhukj8mf5serrj7vcin6.apps.googleusercontent.com";
+    private static final String DEFAULT_ANDROID_SCHEME = "com.googleusercontent.apps.89665057727-3t1atvmtd3ojfhukj8mf5serrj7vcin6";
+
     private void evalJs(String script) {
         runOnUiThread(() -> {
             if (webView != null) {
@@ -258,9 +261,13 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
         });
     }
 
+    private String toBase64Utf8(String raw) {
+        return Base64.encodeToString((raw == null ? "" : raw).getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP);
+    }
+
     private void notifyOAuthProgress(String msg) {
-        String quoted = JSONObject.quote(msg);
-        evalJs("window.__onAndroidOAuthProgress && window.__onAndroidOAuthProgress(" + quoted + ")");
+        String b64 = toBase64Utf8(msg);
+        evalJs("window.__onAndroidOAuthProgressB64 && window.__onAndroidOAuthProgressB64('" + b64 + "')");
     }
 
     private void onOAuthCodeCapturedInLoopback(String code, String state, String error) {
@@ -275,7 +282,10 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
     private void captureOAuthFromIntent(Intent intent) {
         if (intent == null || intent.getData() == null) return;
         Uri uri = intent.getData();
-        if ("restartfitness".equals(uri.getScheme()) && "oauth-done".equals(uri.getHost())) {
+        String scheme = uri.getScheme();
+        boolean isGoogleNativeScheme = scheme != null && scheme.startsWith("com.googleusercontent.apps.");
+        boolean isLegacyScheme = "restartfitness".equals(scheme) && "oauth-done".equals(uri.getHost());
+        if (isGoogleNativeScheme || isLegacyScheme) {
             String code = uri.getQueryParameter("code");
             String state = uri.getQueryParameter("state");
             String error = uri.getQueryParameter("error");
@@ -367,8 +377,8 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
         String pendingJson = sp.getString(KEY_PENDING_AUTH_RESULT, "");
         if (pendingJson != null && !pendingJson.isEmpty()) {
             sp.edit().remove(KEY_PENDING_AUTH_RESULT).apply();
-            String quoted = JSONObject.quote(pendingJson);
-            evalJs("window.__onAndroidGoogleAuth && window.__onAndroidGoogleAuth(JSON.parse(" + quoted + "))");
+            String b64 = toBase64Utf8(pendingJson);
+            evalJs("window.__onAndroidGoogleAuthB64 && window.__onAndroidGoogleAuthB64('" + b64 + "')");
         }
     }
 
@@ -404,8 +414,8 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
                     .edit()
                     .putString(KEY_PENDING_AUTH_RESULT, raw)
                     .apply();
-            String quoted = JSONObject.quote(raw);
-            evalJs("window.__onAndroidGoogleAuth && window.__onAndroidGoogleAuth(JSON.parse(" + quoted + "))");
+            String b64 = toBase64Utf8(raw);
+            evalJs("window.__onAndroidGoogleAuthB64 && window.__onAndroidGoogleAuthB64('" + b64 + "')");
         } catch (Exception ignored) {
         }
     }
@@ -458,7 +468,8 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
 
         @JavascriptInterface
         public String getDefaultGoogleClientId() {
-            return getString(R.string.default_google_client_id);
+            String fromRes = getString(R.string.default_google_client_id);
+            return (fromRes != null && !fromRes.trim().isEmpty()) ? fromRes.trim() : DEFAULT_ANDROID_CLIENT_ID;
         }
 
         @JavascriptInterface
@@ -562,14 +573,24 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
         @JavascriptInterface
         public void startGoogleDriveAuth(String clientId, String clientSecret) {
             try {
-                String cleanId = clientId == null ? "" : clientId.trim();
+                String cleanId = (clientId == null || clientId.trim().isEmpty()) ? DEFAULT_ANDROID_CLIENT_ID : clientId.trim();
                 String cleanSecret = clientSecret == null ? "" : clientSecret.trim();
                 String verifier = randomBase64Url(48);
                 String oauthState = randomBase64Url(16);
                 String challenge = sha256Base64Url(verifier);
-                String redirectUri = "http://127.0.0.1:" + localServer.getPort() + "/oauth/callback";
 
-                // Persist PKCE session in SharedPreferences so background recycling never loses it
+                // Use native Android Custom URI Scheme for Android OAuth clients (ZERO 127.0.0.1!)
+                boolean useNativeAndroidScheme = DEFAULT_ANDROID_CLIENT_ID.equals(cleanId) || cleanSecret.isEmpty();
+                String redirectUri;
+                if (useNativeAndroidScheme) {
+                    String prefix = cleanId.replace(".apps.googleusercontent.com", "");
+                    redirectUri = "com.googleusercontent.apps." + prefix + ":/oauth2redirect";
+                    cleanSecret = ""; // Android OAuth clients never send client_secret
+                } else {
+                    redirectUri = "http://127.0.0.1:" + localServer.getPort() + "/oauth/callback";
+                }
+
+                // Persist PKCE session in SharedPreferences so OS backgrounding never loses it
                 getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
                         .putString(KEY_PKCE_VERIFIER, verifier)
                         .putString(KEY_PKCE_STATE, oauthState)
@@ -705,9 +726,9 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
                     } catch (Exception ignored) {
                     }
                 }
-                String quotedId = JSONObject.quote(reqId);
-                String quotedRes = JSONObject.quote(out.toString());
-                evalJs("window.__onNativeHttpResult && window.__onNativeHttpResult(" + quotedId + ", JSON.parse(" + quotedRes + "))");
+                String b64Id = toBase64Utf8(reqId);
+                String b64Res = toBase64Utf8(out.toString());
+                evalJs("window.__onNativeHttpResultB64 && window.__onNativeHttpResultB64('" + b64Id + "', '" + b64Res + "')");
             });
         }
 
@@ -719,8 +740,8 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
                     report.put("gemini", probeHost("Gemini API (generativelanguage.googleapis.com)", "https://generativelanguage.googleapis.com/v1beta/models"));
                     report.put("oauth", probeHost("Google OAuth (oauth2.googleapis.com)", "https://oauth2.googleapis.com/token"));
                     report.put("drive", probeHost("Google Drive (www.googleapis.com)", "https://www.googleapis.com/drive/v3/about"));
-                    String quoted = JSONObject.quote(report.toString());
-                    evalJs("window.__onNetworkDiagResult && window.__onNetworkDiagResult(JSON.parse(" + quoted + "))");
+                    String b64 = toBase64Utf8(report.toString());
+                    evalJs("window.__onNetworkDiagResultB64 && window.__onNetworkDiagResultB64('" + b64 + "')");
                 } catch (Exception ignored) {
                 }
             });
