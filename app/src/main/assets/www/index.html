@@ -279,11 +279,11 @@
           </div>
           <div class="field" style="margin-bottom:10px;">
             <label>Google OAuth Client ID（选“桌面应用”类型，免 SHA-1）</label>
-            <input type="text" id="cfgDriveClientId" placeholder="xxxx.apps.googleusercontent.com" onchange="saveSetting('googleClientId', this.value.trim())" />
+            <input type="text" id="cfgDriveClientId" placeholder="xxxx.apps.googleusercontent.com" oninput="saveSettingQuiet('googleClientId', this.value.trim())" onchange="saveSetting('googleClientId', this.value.trim())" />
           </div>
           <div class="field" style="margin-bottom:10px;">
             <label>Google OAuth Client Secret（创建桌面应用客户端时一起给出）</label>
-            <input type="password" id="cfgDriveClientSecret" placeholder="GOCSPX-..." onchange="saveSetting('googleClientSecret', this.value.trim())" />
+            <input type="password" id="cfgDriveClientSecret" placeholder="GOCSPX-..." oninput="saveSettingQuiet('googleClientSecret', this.value.trim())" onchange="saveSetting('googleClientSecret', this.value.trim())" />
           </div>
           <div style="display:flex; gap:8px; flex-wrap:wrap;">
             <button class="btn btn-primary" style="flex:1;" onclick="connectGoogleDrive()">连接 / 授权 Google 云盘</button>
@@ -298,8 +298,8 @@
             <span class="card-title">✨ Google Gemini API（AI 算热量 &amp; 教练复盘）</span>
           </div>
           <div class="field" style="margin-bottom:10px;">
-            <label>Gemini API Key（仅保存在本机浏览器）</label>
-            <input type="password" id="cfgGeminiKey" placeholder="AIzaSy..." onchange="saveSetting('geminiApiKey', this.value.trim())" />
+            <label>Gemini API Key（仅保存在本机，不上传云盘）</label>
+            <input type="password" id="cfgGeminiKey" placeholder="AQ.... 或 AIzaSy..." oninput="saveSettingQuiet('geminiApiKey', this.value.trim())" onchange="saveSetting('geminiApiKey', this.value.trim())" />
           </div>
           <div class="field" style="margin-bottom:10px;">
             <label>模型选择（默认免费直连 Gemini 4 Hydrogen，限流时自动兜底 Helium）</label>

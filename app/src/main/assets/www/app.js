@@ -1034,7 +1034,7 @@ function renderSettings() {
   document.getElementById('cfgDriveClientId').value = state.settings.googleClientId || '';
   document.getElementById('cfgDriveClientSecret').value = state.settings.googleClientSecret || '';
   document.getElementById('cfgGeminiKey').value = state.settings.geminiApiKey || '';
-  document.getElementById('cfgGeminiModel').value = state.settings.geminiModel || 'gemini-2.5-flash';
+  document.getElementById('cfgGeminiModel').value = state.settings.geminiModel || 'gemini-4-hydrogen';
   document.getElementById('voiceToggleBtn').textContent = state.voiceEnabled ? '已开启' : '已静音';
   document.getElementById('themeToggleBtn').textContent = state.theme === 'dark' ? '切换浅色' : '切换深色';
   document.getElementById('driveStatusLabel').textContent = GoogleDriveSync.isAuthorized() ? '已连接 Google 云盘' : '未连接';
@@ -1045,7 +1045,33 @@ function renderSettings() {
   document.getElementById('cfgProTarget').value = state.profile.proteinTarget;
 }
 
+function syncSettingsFromInputs() {
+  const idEl = document.getElementById('cfgDriveClientId');
+  const secEl = document.getElementById('cfgDriveClientSecret');
+  const keyEl = document.getElementById('cfgGeminiKey');
+  const modEl = document.getElementById('cfgGeminiModel');
+  let changed = false;
+  if (idEl && idEl.value.trim() !== (state.settings.googleClientId || '')) {
+    state.settings.googleClientId = idEl.value.trim();
+    changed = true;
+  }
+  if (secEl && secEl.value.trim() !== (state.settings.googleClientSecret || '')) {
+    state.settings.googleClientSecret = secEl.value.trim();
+    changed = true;
+  }
+  if (keyEl && keyEl.value.trim() !== (state.settings.geminiApiKey || '')) {
+    state.settings.geminiApiKey = keyEl.value.trim();
+    changed = true;
+  }
+  if (modEl && modEl.value && modEl.value !== state.settings.geminiModel) {
+    state.settings.geminiModel = modEl.value;
+    changed = true;
+  }
+  if (changed) persist(false);
+}
+
 async function connectGoogleDrive() {
+  syncSettingsFromInputs();
   try {
     await GoogleDriveSync.authorize(state.settings.googleClientId, 'consent', state.settings.googleClientSecret);
     const hhmm = await GoogleDriveSync.syncNow(state, (merged) => {
@@ -1063,6 +1089,7 @@ async function connectGoogleDrive() {
 }
 
 async function manualDriveSync() {
+  syncSettingsFromInputs();
   try {
     if (!GoogleDriveSync.isAuthorized()) {
       await GoogleDriveSync.authorize(state.settings.googleClientId, 'silent', state.settings.googleClientSecret);
@@ -1091,6 +1118,7 @@ function handleSyncPillClick() {
 }
 
 async function testGeminiConnection() {
+  syncSettingsFromInputs();
   showToast('正在测试 Gemini 4 API...');
   try {
     const reply = await GeminiService.testConnection(state.settings);
@@ -1200,6 +1228,11 @@ function toggleMilestone(id, v) {
   state.metaUpdatedAt = Date.now();
   persist(true);
   renderProgress();
+}
+
+function saveSettingQuiet(k, v) {
+  state.settings[k] = v;
+  persist(false);
 }
 
 function saveSetting(k, v) {
