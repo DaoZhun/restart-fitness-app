@@ -131,18 +131,18 @@ const GeminiService = {
     if (!apiKey) {
       throw new Error('请先在「设置」页面填入你的 Google Gemini API Key');
     }
-    const requested = settings.geminiModel || 'gemini-4-neon';
+    const requested = settings.geminiModel || 'gemini-4-hydrogen';
     let resp = await this._postOnce(requested, parts, apiKey, jsonMode);
     let usedModel = requested;
 
-    // If user chose paid-tier Neon/Carbon on a Free-tier key (429 limit:0), gracefully fall back to Gemini 4 Hydrogen
-    if (!resp.ok && resp.status === 429 && (requested === 'gemini-4-neon' || requested === 'gemini-4-carbon')) {
-      const fallback = 'gemini-4-hydrogen';
+    // Graceful free-tier fallback on 429
+    if (!resp.ok && resp.status === 429) {
+      const fallback = requested === 'gemini-4-hydrogen' ? 'gemini-helium' : 'gemini-4-hydrogen';
       const retry = await this._postOnce(fallback, parts, apiKey, jsonMode);
       if (retry.ok) {
         resp = retry;
         usedModel = fallback;
-        if (window.showToast) window.showToast('Neon 免费层无配额，已自动用 Gemini 4 Hydrogen 完成');
+        if (window.showToast) window.showToast(`主模型限流，已自动切换 ${fallback} 完成`);
       }
     }
 

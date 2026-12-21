@@ -41,7 +41,7 @@ function defaultState() {
       googleClientId: '',
       googleClientSecret: '',
       geminiApiKey: '',
-      geminiModel: 'gemini-4-neon'
+      geminiModel: 'gemini-4-hydrogen'
     },
     logs: {},
     groceryChecked: {},
@@ -1358,8 +1358,8 @@ if (isAndroidNative()) {
       state.settings.geminiApiKey = defGemini;
       changed = true;
     }
-    if (!state.settings.geminiModel || state.settings.geminiModel === 'gemini-2.5-flash' || state.settings.geminiModel === 'gemini-2.0-flash' || state.settings.geminiModel === 'gemini-2.5-pro') {
-      state.settings.geminiModel = 'gemini-4-neon';
+    if (!state.settings.geminiModel || ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-2.5-pro', 'gemini-4-neon', 'gemini-4-carbon', 'gemini-3.8-flash'].includes(state.settings.geminiModel)) {
+      state.settings.geminiModel = 'gemini-4-hydrogen';
       changed = true;
     }
     if (changed) localStorage.setItem(STORAGE_KEY, JSON.stringify(state));

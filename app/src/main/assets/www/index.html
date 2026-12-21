@@ -302,12 +302,12 @@
             <input type="password" id="cfgGeminiKey" placeholder="AIzaSy..." onchange="saveSetting('geminiApiKey', this.value.trim())" />
           </div>
           <div class="field" style="margin-bottom:10px;">
-            <label>模型选择（支持 Gemini 4 系列，Free 层选 Neon 会自动兜底 Hydrogen）</label>
+            <label>模型选择（默认免费直连 Gemini 4 Hydrogen，限流时自动兜底 Helium）</label>
             <select id="cfgGeminiModel" onchange="saveSetting('geminiModel', this.value)">
-              <option value="gemini-4-neon">Gemini 4 Neon（旗舰 · 免费层无额度时自动回落 Hydrogen）</option>
-              <option value="gemini-4-hydrogen">Gemini 4 Hydrogen（实测免费直连可用 · 强于 2.5）</option>
-              <option value="gemini-4-carbon">Gemini 4 Carbon（深度推理 · 需付费账单）</option>
-              <option value="gemini-3.8-flash">Gemini 3.8 Flash（高速多模态）</option>
+              <option value="gemini-4-hydrogen">Gemini 4 Hydrogen（默认推荐 · 免费直连实测可用）</option>
+              <option value="gemini-helium">Gemini Helium（免费高速备用）</option>
+              <option value="gemini-3.5-flash-lite">Gemini 3.5 Flash-Lite（免费轻量备用）</option>
+              <option value="gemini-4-neon">Gemini 4 Neon（需付费账单）</option>
             </select>
           </div>
           <button class="btn btn-soft btn-block" onclick="testGeminiConnection()">测试 Gemini API 连通性</button>

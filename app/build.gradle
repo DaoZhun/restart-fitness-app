@@ -23,8 +23,8 @@ android {
         applicationId "com.restart.fitness"
         minSdk 26
         targetSdk 36
-        versionCode 3
-        versionName "1.2.0"
+        versionCode 4
+        versionName "1.2.1"
         resValue "string", "default_google_client_id", defaultGoogleClientId
         resValue "string", "default_google_client_secret", defaultGoogleClientSecret
         resValue "string", "default_gemini_api_key", defaultGeminiApiKey
