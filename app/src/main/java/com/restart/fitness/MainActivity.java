@@ -2,12 +2,16 @@ package com.restart.fitness;
 
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.content.ClipData;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.graphics.Color;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.speech.tts.TextToSpeech;
 import android.util.Base64;
+import android.view.Window;
 import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.ValueCallback;
@@ -29,9 +33,11 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
+import java.util.Iterator;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public class MainActivity extends Activity implements TextToSpeech.OnInitListener {
     private static final int REQ_FILE_CHOOSER = 1001;
@@ -41,6 +47,20 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
     private static final String KEY_ACCESS_TOKEN = "google_access_token";
     private static final String KEY_ACCESS_EXPIRY = "google_access_expiry";
     private static final String KEY_PENDING_AUTH_RESULT = "pending_auth_result_json";
+
+    // Persisted PKCE OAuth session so OS process recycling while Chrome is open never breaks login
+    private static final String KEY_PKCE_VERIFIER = "oauth_pkce_verifier";
+    private static final String KEY_PKCE_STATE = "oauth_pkce_state";
+    private static final String KEY_PKCE_CLIENT_ID = "oauth_pkce_client_id";
+    private static final String KEY_PKCE_CLIENT_SECRET = "oauth_pkce_client_secret";
+    private static final String KEY_PKCE_REDIRECT_URI = "oauth_pkce_redirect_uri";
+
+    // Persisted callback code/state captured by LocalAppServer (processed in foreground!)
+    private static final String KEY_CB_CODE = "oauth_cb_code";
+    private static final String KEY_CB_STATE = "oauth_cb_state";
+    private static final String KEY_CB_ERROR = "oauth_cb_error";
+    private static final String KEY_CB_PENDING = "oauth_cb_pending";
+
     private static final String GOOGLE_DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.file";
 
     private WebView webView;
@@ -50,21 +70,25 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
     private ValueCallback<Uri[]> filePathCallback;
     private String pendingBackupJson = null;
 
-    // Pending PKCE OAuth state
-    private final ExecutorService ioExecutor = Executors.newSingleThreadExecutor();
-    private volatile String pendingCodeVerifier = null;
-    private volatile String pendingOAuthState = null;
-    private volatile String pendingClientId = null;
-    private volatile String pendingClientSecret = null;
+    private final ExecutorService ioExecutor = Executors.newCachedThreadPool();
+    private final AtomicBoolean exchangingOAuth = new AtomicBoolean(false);
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
+        try {
+            Window window = getWindow();
+            window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
+            window.setStatusBarColor(Color.parseColor("#0A0D12"));
+            window.setNavigationBarColor(Color.parseColor("#0A0D12"));
+        } catch (Exception ignored) {
+        }
+
         tts = new TextToSpeech(this, this);
 
-        localServer = new LocalAppServer(getAssets(), this::handleOAuthCallbackSync);
+        localServer = new LocalAppServer(getAssets(), this::onOAuthCodeCapturedInLoopback);
         int port;
         try {
             port = localServer.start();
@@ -74,6 +98,7 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
         }
 
         webView = new WebView(this);
+        webView.setBackgroundColor(Color.parseColor("#0A0D12"));
         setContentView(webView);
 
         WebSettings settings = webView.getSettings();
@@ -113,7 +138,7 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
                 filePathCallback = callback;
                 try {
                     Intent intent = params.createIntent();
-                    startActivityForResult(Intent.createChooser(intent, "选择文件或餐食照片"), REQ_FILE_CHOOSER);
+                    startActivityForResult(Intent.createChooser(intent, "选择文件、音频或视频"), REQ_FILE_CHOOSER);
                 } catch (Exception e) {
                     try {
                         Intent fallback = new Intent(Intent.ACTION_GET_CONTENT);
@@ -129,6 +154,7 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
             }
         });
 
+        captureOAuthFromIntent(getIntent());
         webView.loadUrl("http://127.0.0.1:" + port + "/index.html");
     }
 
@@ -136,12 +162,15 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
+        captureOAuthFromIntent(intent);
+        processPendingOAuthInForeground();
         flushPendingAuthToWebView();
     }
 
     @Override
     protected void onResume() {
         super.onResume();
+        processPendingOAuthInForeground();
         flushPendingAuthToWebView();
     }
 
@@ -152,7 +181,7 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
             if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
                 tts.setLanguage(Locale.CHINESE);
             }
-            tts.setSpeechRate(1.02f);
+            tts.setSpeechRate(1.04f);
             ttsReady = true;
         }
     }
@@ -167,6 +196,14 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
                 Uri dataUri = data.getData();
                 if (dataUri != null) {
                     results = new Uri[]{dataUri};
+                } else {
+                    ClipData clip = data.getClipData();
+                    if (clip != null && clip.getItemCount() > 0) {
+                        results = new Uri[clip.getItemCount()];
+                        for (int i = 0; i < clip.getItemCount(); i++) {
+                            results[i] = clip.getItemAt(i).getUri();
+                        }
+                    }
                 }
             }
             filePathCallback.onReceiveValue(results);
@@ -221,6 +258,110 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
         });
     }
 
+    private void notifyOAuthProgress(String msg) {
+        String quoted = JSONObject.quote(msg);
+        evalJs("window.__onAndroidOAuthProgress && window.__onAndroidOAuthProgress(" + quoted + ")");
+    }
+
+    private void onOAuthCodeCapturedInLoopback(String code, String state, String error) {
+        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+                .putString(KEY_CB_CODE, code == null ? "" : code)
+                .putString(KEY_CB_STATE, state == null ? "" : state)
+                .putString(KEY_CB_ERROR, error == null ? "" : error)
+                .putBoolean(KEY_CB_PENDING, true)
+                .apply();
+    }
+
+    private void captureOAuthFromIntent(Intent intent) {
+        if (intent == null || intent.getData() == null) return;
+        Uri uri = intent.getData();
+        if ("restartfitness".equals(uri.getScheme()) && "oauth-done".equals(uri.getHost())) {
+            String code = uri.getQueryParameter("code");
+            String state = uri.getQueryParameter("state");
+            String error = uri.getQueryParameter("error");
+            if ((code != null && !code.isEmpty()) || (error != null && !error.isEmpty())) {
+                onOAuthCodeCapturedInLoopback(code, state, error);
+            }
+        }
+    }
+
+    private void processPendingOAuthInForeground() {
+        SharedPreferences sp = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        if (!sp.getBoolean(KEY_CB_PENDING, false)) return;
+        if (!exchangingOAuth.compareAndSet(false, true)) return;
+
+        final String code = sp.getString(KEY_CB_CODE, "");
+        final String state = sp.getString(KEY_CB_STATE, "");
+        final String error = sp.getString(KEY_CB_ERROR, "");
+        final String verifier = sp.getString(KEY_PKCE_VERIFIER, "");
+        final String expectedState = sp.getString(KEY_PKCE_STATE, "");
+        final String clientId = sp.getString(KEY_PKCE_CLIENT_ID, "");
+        final String clientSecret = sp.getString(KEY_PKCE_CLIENT_SECRET, "");
+        final String redirectUri = sp.getString(KEY_PKCE_REDIRECT_URI, "http://127.0.0.1:18421/oauth/callback");
+
+        // Clear pending flag immediately so we never double-exchange the one-time code
+        sp.edit().putBoolean(KEY_CB_PENDING, false)
+                .remove(KEY_CB_CODE).remove(KEY_CB_STATE).remove(KEY_CB_ERROR)
+                .apply();
+
+        notifyOAuthProgress("已返回前台，正在向 Google 换取云盘访问令牌...");
+
+        ioExecutor.submit(() -> {
+            try {
+                if (error != null && !error.isEmpty()) {
+                    saveAndDeliverAuthResult(false, null, 0, "Google 授权被取消或拒绝：" + error);
+                    return;
+                }
+                if (code == null || code.isEmpty()) {
+                    saveAndDeliverAuthResult(false, null, 0, "未收到 Google 授权码，请重试。");
+                    return;
+                }
+                if (expectedState != null && !expectedState.isEmpty() && !expectedState.equals(state)) {
+                    saveAndDeliverAuthResult(false, null, 0, "OAuth state 不匹配（可能是旧标签页回调），请重新点一次连接。");
+                    return;
+                }
+                if (clientId == null || clientId.isEmpty() || verifier == null || verifier.isEmpty()) {
+                    saveAndDeliverAuthResult(false, null, 0, "缺少本机 PKCE 会话参数，请回到设置页重新点「连接 / 授权 Google 云盘」。");
+                    return;
+                }
+
+                StringBuilder form = new StringBuilder();
+                form.append("code=").append(URLEncoder.encode(code, "UTF-8"));
+                form.append("&client_id=").append(URLEncoder.encode(clientId, "UTF-8"));
+                if (clientSecret != null && !clientSecret.isEmpty()) {
+                    form.append("&client_secret=").append(URLEncoder.encode(clientSecret, "UTF-8"));
+                }
+                form.append("&redirect_uri=").append(URLEncoder.encode(redirectUri, "UTF-8"));
+                form.append("&grant_type=authorization_code");
+                form.append("&code_verifier=").append(URLEncoder.encode(verifier, "UTF-8"));
+
+                JSONObject resp = postTokenEndpoint(form.toString());
+                if (resp.has("access_token")) {
+                    String accessToken = resp.getString("access_token");
+                    int expiresIn = resp.optInt("expires_in", 3500);
+                    String refreshToken = resp.optString("refresh_token", "");
+                    SharedPreferences.Editor ed = getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit();
+                    ed.putString(KEY_ACCESS_TOKEN, accessToken);
+                    ed.putLong(KEY_ACCESS_EXPIRY, System.currentTimeMillis() + expiresIn * 1000L);
+                    if (!refreshToken.isEmpty()) {
+                        ed.putString(KEY_REFRESH_TOKEN, refreshToken);
+                    }
+                    ed.apply();
+                    saveAndDeliverAuthResult(true, accessToken, expiresIn, null);
+                } else {
+                    String msg = resp.optString("error_description", resp.optString("error", "令牌交换失败"));
+                    saveAndDeliverAuthResult(false, null, 0, "Google 令牌交换失败：" + msg);
+                }
+            } catch (Exception e) {
+                String msg = "无法连接 Google 令牌服务器（oauth2.googleapis.com）。请确认手机代理软件已开启「全局/TUN模式」或已将「重启日志」加入分应用代理名单。错误详情："
+                        + e.getClass().getSimpleName() + ": " + e.getMessage();
+                saveAndDeliverAuthResult(false, null, 0, msg);
+            } finally {
+                exchangingOAuth.set(false);
+            }
+        });
+    }
+
     private void flushPendingAuthToWebView() {
         SharedPreferences sp = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
         String pendingJson = sp.getString(KEY_PENDING_AUTH_RESULT, "");
@@ -231,70 +372,13 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
         }
     }
 
-    /**
-     * Runs synchronously on LocalAppServer's worker thread so Chrome displays
-     * the real token-exchange result AND persists tokens before redirecting back.
-     */
-    private LocalAppServer.OAuthOutcome handleOAuthCallbackSync(String code, String state, String error) {
-        if (error != null || code == null) {
-            String errMsg = "Google 授权未完成：" + (error != null ? error : "缺少授权码");
-            saveAndDeliverAuthResult(false, null, 0, errMsg);
-            return new LocalAppServer.OAuthOutcome(false, errMsg);
-        }
-        if (pendingOAuthState == null || !pendingOAuthState.equals(state)) {
-            String errMsg = "OAuth 状态已失效（可能 App 刚重启），请返回 App 重新点一次授权。";
-            saveAndDeliverAuthResult(false, null, 0, errMsg);
-            return new LocalAppServer.OAuthOutcome(false, errMsg);
-        }
-        String verifier = pendingCodeVerifier;
-        String clientId = pendingClientId;
-        String clientSecret = pendingClientSecret;
-        String redirectUri = "http://127.0.0.1:" + localServer.getPort() + "/oauth/callback";
-
-        try {
-            StringBuilder form = new StringBuilder();
-            form.append("code=").append(URLEncoder.encode(code, "UTF-8"));
-            form.append("&client_id=").append(URLEncoder.encode(clientId, "UTF-8"));
-            if (clientSecret != null && !clientSecret.isEmpty()) {
-                form.append("&client_secret=").append(URLEncoder.encode(clientSecret, "UTF-8"));
-            }
-            form.append("&redirect_uri=").append(URLEncoder.encode(redirectUri, "UTF-8"));
-            form.append("&grant_type=authorization_code");
-            form.append("&code_verifier=").append(URLEncoder.encode(verifier, "UTF-8"));
-
-            JSONObject resp = postTokenEndpoint(form.toString());
-            if (resp.has("access_token")) {
-                String accessToken = resp.getString("access_token");
-                int expiresIn = resp.optInt("expires_in", 3500);
-                String refreshToken = resp.optString("refresh_token", "");
-                SharedPreferences.Editor ed = getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit();
-                ed.putString(KEY_ACCESS_TOKEN, accessToken);
-                ed.putLong(KEY_ACCESS_EXPIRY, System.currentTimeMillis() + expiresIn * 1000L);
-                if (!refreshToken.isEmpty()) {
-                    ed.putString(KEY_REFRESH_TOKEN, refreshToken);
-                }
-                ed.apply();
-                saveAndDeliverAuthResult(true, accessToken, expiresIn, null);
-                return new LocalAppServer.OAuthOutcome(true, "登录凭证已安全保存到本机，正在返回「重启日志」自动同步云盘数据。");
-            } else {
-                String msg = resp.optString("error_description", resp.optString("error", "令牌交换失败"));
-                saveAndDeliverAuthResult(false, null, 0, msg);
-                return new LocalAppServer.OAuthOutcome(false, "令牌交换失败：" + msg);
-            }
-        } catch (Exception e) {
-            String msg = "连接 Google 服务器失败（请检查代理是否覆盖本机 App）：" + e.getMessage();
-            saveAndDeliverAuthResult(false, null, 0, msg);
-            return new LocalAppServer.OAuthOutcome(false, msg);
-        }
-    }
-
     private JSONObject postTokenEndpoint(String formBody) throws Exception {
         URL url = new URL("https://oauth2.googleapis.com/token");
         HttpURLConnection conn = (HttpURLConnection) url.openConnection();
         conn.setRequestMethod("POST");
         conn.setDoOutput(true);
-        conn.setConnectTimeout(15000);
-        conn.setReadTimeout(15000);
+        conn.setConnectTimeout(12000);
+        conn.setReadTimeout(12000);
         conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded");
         try (OutputStream os = conn.getOutputStream()) {
             os.write(formBody.getBytes(StandardCharsets.UTF_8));
@@ -316,7 +400,6 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
             obj.put("expiresIn", expiresIn);
             if (error != null) obj.put("error", error);
             String raw = obj.toString();
-            // Always persist pending result so even if WebView is paused in background, onResume delivers it!
             getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
                     .edit()
                     .putString(KEY_PENDING_AUTH_RESULT, raw)
@@ -337,6 +420,34 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
         MessageDigest md = MessageDigest.getInstance("SHA-256");
         byte[] digest = md.digest(input.getBytes(StandardCharsets.US_ASCII));
         return Base64.encodeToString(digest, Base64.URL_SAFE | Base64.NO_WRAP | Base64.NO_PADDING);
+    }
+
+    private JSONObject probeHost(String label, String urlStr) {
+        JSONObject r = new JSONObject();
+        long t0 = System.currentTimeMillis();
+        try {
+            r.put("label", label);
+            URL url = new URL(urlStr);
+            HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+            conn.setRequestMethod("GET");
+            conn.setConnectTimeout(6000);
+            conn.setReadTimeout(6000);
+            conn.setInstanceFollowRedirects(false);
+            int code = conn.getResponseCode();
+            long ms = System.currentTimeMillis() - t0;
+            r.put("ok", code > 0 && code < 500);
+            r.put("status", code);
+            r.put("ms", ms);
+            conn.disconnect();
+        } catch (Exception e) {
+            try {
+                r.put("ok", false);
+                r.put("ms", System.currentTimeMillis() - t0);
+                r.put("error", e.getClass().getSimpleName() + ": " + e.getMessage());
+            } catch (Exception ignored) {
+            }
+        }
+        return r;
     }
 
     public class AndroidBridge {
@@ -444,27 +555,38 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
                     .remove(KEY_ACCESS_TOKEN)
                     .remove(KEY_ACCESS_EXPIRY)
                     .remove(KEY_PENDING_AUTH_RESULT)
+                    .remove(KEY_CB_PENDING)
                     .apply();
         }
 
         @JavascriptInterface
         public void startGoogleDriveAuth(String clientId, String clientSecret) {
             try {
-                pendingClientId = clientId == null ? "" : clientId.trim();
-                pendingClientSecret = clientSecret == null ? "" : clientSecret.trim();
-                pendingCodeVerifier = randomBase64Url(48);
-                pendingOAuthState = randomBase64Url(16);
-                String challenge = sha256Base64Url(pendingCodeVerifier);
+                String cleanId = clientId == null ? "" : clientId.trim();
+                String cleanSecret = clientSecret == null ? "" : clientSecret.trim();
+                String verifier = randomBase64Url(48);
+                String oauthState = randomBase64Url(16);
+                String challenge = sha256Base64Url(verifier);
                 String redirectUri = "http://127.0.0.1:" + localServer.getPort() + "/oauth/callback";
 
+                // Persist PKCE session in SharedPreferences so background recycling never loses it
+                getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+                        .putString(KEY_PKCE_VERIFIER, verifier)
+                        .putString(KEY_PKCE_STATE, oauthState)
+                        .putString(KEY_PKCE_CLIENT_ID, cleanId)
+                        .putString(KEY_PKCE_CLIENT_SECRET, cleanSecret)
+                        .putString(KEY_PKCE_REDIRECT_URI, redirectUri)
+                        .putBoolean(KEY_CB_PENDING, false)
+                        .apply();
+
                 String authUrl = "https://accounts.google.com/o/oauth2/v2/auth"
-                        + "?client_id=" + URLEncoder.encode(pendingClientId, "UTF-8")
+                        + "?client_id=" + URLEncoder.encode(cleanId, "UTF-8")
                         + "&redirect_uri=" + URLEncoder.encode(redirectUri, "UTF-8")
                         + "&response_type=code"
                         + "&scope=" + URLEncoder.encode(GOOGLE_DRIVE_SCOPE, "UTF-8")
                         + "&code_challenge=" + URLEncoder.encode(challenge, "UTF-8")
                         + "&code_challenge_method=S256"
-                        + "&state=" + URLEncoder.encode(pendingOAuthState, "UTF-8")
+                        + "&state=" + URLEncoder.encode(oauthState, "UTF-8")
                         + "&access_type=offline"
                         + "&prompt=consent";
 
@@ -474,6 +596,28 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
                 });
             } catch (Exception e) {
                 saveAndDeliverAuthResult(false, null, 0, "启动浏览器授权失败：" + e.getMessage());
+            }
+        }
+
+        /**
+         * Backup manual completion: if a phone browser blocks 127.0.0.1 redirect,
+         * user can paste the callback URL (with ?code=...) directly into Settings.
+         */
+        @JavascriptInterface
+        public void completeOAuthFromUrl(String callbackUrl) {
+            try {
+                Uri uri = Uri.parse(callbackUrl == null ? "" : callbackUrl.trim());
+                String code = uri.getQueryParameter("code");
+                String state = uri.getQueryParameter("state");
+                String error = uri.getQueryParameter("error");
+                if ((code == null || code.isEmpty()) && (error == null || error.isEmpty())) {
+                    saveAndDeliverAuthResult(false, null, 0, "链接里未找到 code= 参数，请确认复制了浏览器跳转后的完整地址。");
+                    return;
+                }
+                onOAuthCodeCapturedInLoopback(code, state, error);
+                processPendingOAuthInForeground();
+            } catch (Exception e) {
+                saveAndDeliverAuthResult(false, null, 0, "解析回调链接失败：" + e.getMessage());
             }
         }
 
@@ -508,7 +652,76 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
                         saveAndDeliverAuthResult(false, null, 0, msg);
                     }
                 } catch (Exception e) {
-                    saveAndDeliverAuthResult(false, null, 0, "刷新令牌网络失败：" + e.getMessage());
+                    saveAndDeliverAuthResult(false, null, 0, "刷新令牌网络失败（请检查代理是否覆盖本机 App）：" + e.getMessage());
+                }
+            });
+        }
+
+        /**
+         * Native HTTPS request proxy so Gemini & Google Drive APIs bypass any WebView CORS/fetch quirks.
+         */
+        @JavascriptInterface
+        public void nativeHttpRequest(String reqId, String urlStr, String method, String headersJson, String body) {
+            ioExecutor.submit(() -> {
+                JSONObject out = new JSONObject();
+                try {
+                    URL url = new URL(urlStr);
+                    HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+                    conn.setRequestMethod(method == null || method.isEmpty() ? "GET" : method);
+                    conn.setConnectTimeout(15000);
+                    conn.setReadTimeout(30000);
+                    if (headersJson != null && !headersJson.isEmpty()) {
+                        JSONObject hdrs = new JSONObject(headersJson);
+                        Iterator<String> keys = hdrs.keys();
+                        while (keys.hasNext()) {
+                            String k = keys.next();
+                            conn.setRequestProperty(k, hdrs.optString(k, ""));
+                        }
+                    }
+                    if (body != null && !body.isEmpty() && !"GET".equalsIgnoreCase(method) && !"HEAD".equalsIgnoreCase(method)) {
+                        conn.setDoOutput(true);
+                        try (OutputStream os = conn.getOutputStream()) {
+                            os.write(body.getBytes(StandardCharsets.UTF_8));
+                        }
+                    }
+                    int status = conn.getResponseCode();
+                    InputStream is = status < 400 ? conn.getInputStream() : conn.getErrorStream();
+                    StringBuilder sb = new StringBuilder();
+                    if (is != null) {
+                        try (BufferedReader br = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8))) {
+                            String line;
+                            while ((line = br.readLine()) != null) sb.append(line);
+                        }
+                    }
+                    out.put("ok", status >= 200 && status < 300);
+                    out.put("status", status);
+                    out.put("text", sb.toString());
+                    conn.disconnect();
+                } catch (Exception e) {
+                    try {
+                        out.put("ok", false);
+                        out.put("status", 0);
+                        out.put("error", e.getClass().getSimpleName() + ": " + e.getMessage());
+                    } catch (Exception ignored) {
+                    }
+                }
+                String quotedId = JSONObject.quote(reqId);
+                String quotedRes = JSONObject.quote(out.toString());
+                evalJs("window.__onNativeHttpResult && window.__onNativeHttpResult(" + quotedId + ", JSON.parse(" + quotedRes + "))");
+            });
+        }
+
+        @JavascriptInterface
+        public void runNetworkDiagnostics() {
+            ioExecutor.submit(() -> {
+                try {
+                    JSONObject report = new JSONObject();
+                    report.put("gemini", probeHost("Gemini API (generativelanguage.googleapis.com)", "https://generativelanguage.googleapis.com/v1beta/models"));
+                    report.put("oauth", probeHost("Google OAuth (oauth2.googleapis.com)", "https://oauth2.googleapis.com/token"));
+                    report.put("drive", probeHost("Google Drive (www.googleapis.com)", "https://www.googleapis.com/drive/v3/about"));
+                    String quoted = JSONObject.quote(report.toString());
+                    evalJs("window.__onNetworkDiagResult && window.__onNetworkDiagResult(JSON.parse(" + quoted + "))");
+                } catch (Exception ignored) {
                 }
             });
         }

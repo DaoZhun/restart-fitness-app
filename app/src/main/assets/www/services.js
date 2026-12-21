@@ -1,23 +1,97 @@
 // =========================================================
-// Services: Voice Coach + Wake Lock + Gemini AI + Google Drive Sync
+// Services: Native HTTP Bridge + Voice Coach + Gemini AI + Google Drive Sync
 // =========================================================
 
 const isAndroidNative = () => !!(window.AndroidBridge && window.AndroidBridge.isAndroidApp && window.AndroidBridge.isAndroidApp());
 
+// =========================================================
+// Unified HTTP Transport (Native HttpURLConnection on Android, fetch on Web)
+// =========================================================
+const NativeHttp = {
+  seq: 0,
+  pending: {},
+
+  request(url, { method = 'GET', headers = {}, body = '' } = {}) {
+    if (isAndroidNative() && typeof window.AndroidBridge.nativeHttpRequest === 'function') {
+      return new Promise((resolve, reject) => {
+        const reqId = 'req_' + (++this.seq) + '_' + Date.now();
+        const timer = setTimeout(() => {
+          delete this.pending[reqId];
+          reject(new Error('请求超时（18秒）：请检查手机代理是否已放行「重启日志」App 或开启全局/TUN模式'));
+        }, 18000);
+        this.pending[reqId] = { resolve, reject, timer };
+        try {
+          window.AndroidBridge.nativeHttpRequest(reqId, url, method, JSON.stringify(headers || {}), body || '');
+        } catch (e) {
+          clearTimeout(timer);
+          delete this.pending[reqId];
+          reject(e);
+        }
+      });
+    }
+
+    // Standard browser fetch with 18s AbortController timeout
+    const controller = new AbortController();
+    const tid = setTimeout(() => controller.abort(), 18000);
+    return fetch(url, {
+      method,
+      headers,
+      body: (method === 'GET' || method === 'HEAD') ? undefined : body,
+      signal: controller.signal
+    }).then(async (res) => {
+      clearTimeout(tid);
+      const text = await res.text().catch(() => '');
+      return { ok: res.ok, status: res.status, text };
+    }).catch((err) => {
+      clearTimeout(tid);
+      if (err.name === 'AbortError') {
+        throw new Error('网络请求超时（18秒）：请检查当前代理/网络连接');
+      }
+      throw new Error(`网络连接失败：${err.message || err}`);
+    });
+  }
+};
+
+window.__onNativeHttpResult = (reqId, res) => {
+  const item = NativeHttp.pending[reqId];
+  if (!item) return;
+  clearTimeout(item.timer);
+  delete NativeHttp.pending[reqId];
+  if (!res || (res.status === 0 && res.error)) {
+    const raw = (res && res.error) || '未知网络错误';
+    let hint = '';
+    if (/Timeout|UnknownHost|ConnectException|SSL|Socket/i.test(raw)) {
+      hint = '（请在手机代理软件开启全局/TUN模式，或把「重启日志」加入代理名单）';
+    }
+    item.reject(new Error(`无法连接 Google 服务器${hint}：${raw}`));
+  } else {
+    item.resolve({ ok: !!res.ok, status: Number(res.status) || 0, text: res.text || '' });
+  }
+};
+
+// =========================================================
+// Voice Coach + Countdown Beeps + Wake Lock
+// =========================================================
 const VoiceCoach = {
   enabled: true,
   wakeLock: null,
   audioCtx: null,
   unlocked: false,
 
-  // Must be called synchronously inside a user tap to unlock iOS Safari audio & speech
+  getAudioContext() {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return null;
+    if (!this.audioCtx) this.audioCtx = new AC();
+    if (this.audioCtx.state === 'suspended') {
+      this.audioCtx.resume().catch(() => {});
+    }
+    return this.audioCtx;
+  },
+
+  // Must be called synchronously inside a user tap to unlock mobile audio & speech
   unlock() {
     try {
-      const AC = window.AudioContext || window.webkitAudioContext;
-      if (AC) {
-        if (!this.audioCtx) this.audioCtx = new AC();
-        if (this.audioCtx.state === 'suspended') this.audioCtx.resume();
-      }
+      this.getAudioContext();
       if (!isAndroidNative() && !this.unlocked && 'speechSynthesis' in window) {
         const u = new SpeechSynthesisUtterance('');
         u.volume = 0;
@@ -27,8 +101,11 @@ const VoiceCoach = {
     } catch (e) {}
   },
 
-  speak(text) {
+  speak(text, duckMs = 2400) {
     if (!this.enabled || !text) return;
+    if (window.WorkoutMusic && typeof window.WorkoutMusic.duck === 'function') {
+      window.WorkoutMusic.duck(duckMs);
+    }
     if (isAndroidNative()) {
       try { window.AndroidBridge.speak(String(text)); return; } catch (e) {}
     }
@@ -37,7 +114,7 @@ const VoiceCoach = {
       window.speechSynthesis.cancel();
       const utter = new SpeechSynthesisUtterance(text);
       utter.lang = 'zh-CN';
-      utter.rate = 1.02;
+      utter.rate = 1.04;
       utter.pitch = 1.0;
       const voices = window.speechSynthesis.getVoices();
       const zhVoice = voices.find(v => v.lang && v.lang.toLowerCase().includes('zh'));
@@ -55,23 +132,33 @@ const VoiceCoach = {
     } catch (e) {}
   },
 
-  beep(freq = 880, duration = 0.22) {
+  beep(freq = 880, duration = 0.22, volume = 0.22) {
     try {
-      const AC = window.AudioContext || window.webkitAudioContext;
-      if (!AC) return;
-      if (!this.audioCtx) this.audioCtx = new AC();
-      if (this.audioCtx.state === 'suspended') this.audioCtx.resume();
-      const osc = this.audioCtx.createOscillator();
-      const gain = this.audioCtx.createGain();
-      osc.type = 'sine';
+      const ctx = this.getAudioContext();
+      if (!ctx) return;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
       osc.frequency.value = freq;
-      gain.gain.setValueAtTime(0.16, this.audioCtx.currentTime);
-      gain.gain.exponentialRampToValueAtTime(0.001, this.audioCtx.currentTime + duration);
+      gain.gain.setValueAtTime(volume, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + duration);
       osc.connect(gain);
-      gain.connect(this.audioCtx.destination);
+      gain.connect(ctx.destination);
       osc.start();
-      osc.stop(this.audioCtx.currentTime + duration);
+      osc.stop(ctx.currentTime + duration);
     } catch (e) {}
+  },
+
+  beepCountdown(sec) {
+    // Escalating crisp athletic countdown tones for 5..1
+    const freqs = { 5: 587, 4: 659, 3: 740, 2: 880, 1: 1046 };
+    this.beep(freqs[sec] || 740, 0.16, 0.28);
+  },
+
+  beepFinish() {
+    // Energetic double victory chime
+    this.beep(880, 0.18, 0.28);
+    setTimeout(() => this.beep(1318, 0.38, 0.30), 170);
   },
 
   async acquireWakeLock() {
@@ -99,8 +186,16 @@ const VoiceCoach = {
 };
 
 // =========================================================
-// Google Gemini REST API Service (Nutrition Parser & AI Coach)
+// Google Gemini REST API Service (Multi-Model Resilient Free Fallback)
 // =========================================================
+const FREE_MODEL_CHAIN = [
+  'gemini-4-hydrogen',
+  'gemini-helium',
+  'gemini-3.5-flash-lite',
+  'gemini-3-flash-preview',
+  'gemini-3.1-flash-lite'
+];
+
 const GeminiService = {
   lastUsedModel: '',
 
@@ -117,13 +212,14 @@ const GeminiService = {
     if (jsonMode) {
       body.generationConfig.responseMimeType = 'application/json';
     }
-    const res = await fetch(this.endpoint(model, apiKey), {
+    const res = await NativeHttp.request(this.endpoint(model, apiKey), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body)
     });
-    const data = await res.json().catch(() => ({}));
-    return { ok: res.ok, status: res.status, data };
+    let data = {};
+    try { data = JSON.parse(res.text || '{}'); } catch (e) {}
+    return { ok: res.ok, status: res.status, data, rawText: res.text };
   },
 
   async callGenerate(parts, settings, jsonMode = false) {
@@ -132,28 +228,37 @@ const GeminiService = {
       throw new Error('请先在「设置」页面填入你的 Google Gemini API Key');
     }
     const requested = settings.geminiModel || 'gemini-4-hydrogen';
-    let resp = await this._postOnce(requested, parts, apiKey, jsonMode);
-    let usedModel = requested;
+    const queue = [requested, ...FREE_MODEL_CHAIN.filter(m => m !== requested)];
+    const errors = [];
 
-    // Graceful free-tier fallback on 429
-    if (!resp.ok && resp.status === 429) {
-      const fallback = requested === 'gemini-4-hydrogen' ? 'gemini-helium' : 'gemini-4-hydrogen';
-      const retry = await this._postOnce(fallback, parts, apiKey, jsonMode);
-      if (retry.ok) {
-        resp = retry;
-        usedModel = fallback;
-        if (window.showToast) window.showToast(`主模型限流，已自动切换 ${fallback} 完成`);
+    for (let i = 0; i < queue.length; i++) {
+      const model = queue[i];
+      const resp = await this._postOnce(model, parts, apiKey, jsonMode);
+      if (resp.ok) {
+        const text = resp.data?.candidates?.[0]?.content?.parts?.[0]?.text;
+        if (text) {
+          this.lastUsedModel = model;
+          if (i > 0 && window.showToast) {
+            window.showToast(`主模型繁忙，已自动切换 ${model} 完成`);
+          }
+          return text;
+        }
+        errors.push(`${model}: 返回空内容`);
+        continue;
+      }
+
+      const msg = resp.data?.error?.message || `HTTP ${resp.status}`;
+      errors.push(`${model} (${resp.status}): ${msg}`);
+
+      // Retryable statuses across free-tier models: 429 quota, 503 high demand, 500 internal, 404 deprecated
+      const retryable = [429, 503, 500, 502, 504, 404].includes(resp.status);
+      if (!retryable) {
+        // 400 invalid key / 403 forbidden -> fail fast with actionable message
+        throw new Error(`Gemini API 拒绝请求 (${resp.status})：${msg}`);
       }
     }
 
-    if (!resp.ok) {
-      const msg = resp.data?.error?.message || `HTTP ${resp.status}`;
-      throw new Error(`Gemini API 请求失败 (${usedModel})：${msg}`);
-    }
-    const text = resp.data?.candidates?.[0]?.content?.parts?.[0]?.text;
-    if (!text) throw new Error('Gemini 未返回有效内容');
-    this.lastUsedModel = usedModel;
-    return text;
+    throw new Error(`所有免费模型均暂时不可用：\n${errors.slice(0, 3).join('\n')}`);
   },
 
   async estimateMealNutrition({ mealLabel, text, imageBase64, mimeType, settings }) {
@@ -195,13 +300,15 @@ const GeminiService = {
   },
 
   async testConnection(settings) {
+    const t0 = Date.now();
     const text = await this.callGenerate([{ text: '请只回复：连接成功' }], settings, false);
-    return text.trim();
+    const ms = Date.now() - t0;
+    return { text: text.trim(), model: this.lastUsedModel, ms };
   }
 };
 
 // =========================================================
-// Google Drive Serverless Sync (OAuth2 Implicit Token via GIS)
+// Google Drive Serverless Sync (Native Foreground PKCE on Android)
 // =========================================================
 const GoogleDriveSync = {
   FILE_NAME: 'restart-fitness-sync.json',
@@ -212,9 +319,11 @@ const GoogleDriveSync = {
   tokenClient: null,
   debounceTimer: null,
   statusCallback: null,
+  pendingAuthResolve: null,
+  pendingAuthReject: null,
 
-  setStatus(state, text) {
-    if (this.statusCallback) this.statusCallback(state, text);
+  setStatus(st, text) {
+    if (this.statusCallback) this.statusCallback(st, text);
   },
 
   isAuthorized() {
@@ -223,15 +332,12 @@ const GoogleDriveSync = {
 
   ensureEnvironment() {
     if (location.protocol === 'file:') {
-      throw new Error('Google 云盘授权不能在 file:// 本地文件模式运行。请部署到 Cloudflare Pages / GitHub Pages，或在本地用 http://localhost 运行。');
+      throw new Error('Google 云盘授权不能在 file:// 本地文件模式运行。');
     }
     if (!window.google || !window.google.accounts || !window.google.accounts.oauth2) {
       throw new Error('Google 登录组件未加载完成（请确认已开启代理并刷新页面）。');
     }
   },
-
-  pendingAuthResolve: null,
-  pendingAuthReject: null,
 
   authorize(clientId, promptMode = 'consent', clientSecret = '') {
     return new Promise((resolve, reject) => {
@@ -242,20 +348,6 @@ const GoogleDriveSync = {
       if (isAndroidNative()) {
         this.pendingAuthResolve = resolve;
         this.pendingAuthReject = reject;
-        window.__onAndroidGoogleAuth = (resp) => {
-          try { window.AndroidBridge.clearPendingAuthResult(); } catch (e) {}
-          const resFn = this.pendingAuthResolve;
-          const rejFn = this.pendingAuthReject;
-          this.pendingAuthResolve = null;
-          this.pendingAuthReject = null;
-          if (resp && resp.ok && resp.accessToken) {
-            this.accessToken = resp.accessToken;
-            this.tokenExpiry = Date.now() + (Number(resp.expiresIn) || 3500) * 1000;
-            if (resFn) resFn(this.accessToken);
-          } else {
-            if (rejFn) rejFn(new Error((resp && resp.error) || 'Google 授权失败'));
-          }
-        };
         if (promptMode === 'silent' && window.AndroidBridge.hasSavedGoogleRefreshToken()) {
           window.AndroidBridge.refreshGoogleDriveToken(clientId, clientSecret || '');
         } else {
@@ -289,7 +381,11 @@ const GoogleDriveSync = {
   async driveFetch(url, options = {}) {
     if (!this.isAuthorized()) throw new Error('Google 授权已过期，请重新点击连接');
     const headers = Object.assign({ Authorization: `Bearer ${this.accessToken}` }, options.headers || {});
-    const res = await fetch(url, Object.assign({}, options, { headers }));
+    const res = await NativeHttp.request(url, {
+      method: options.method || 'GET',
+      headers,
+      body: options.body || ''
+    });
     if (res.status === 401) {
       this.accessToken = null;
       throw new Error('Google 登录态过期，请重新授权');
@@ -300,8 +396,8 @@ const GoogleDriveSync = {
   async findSyncFile() {
     const q = encodeURIComponent(`name='${this.FILE_NAME}' and trashed=false`);
     const res = await this.driveFetch(`https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name,modifiedTime)`);
-    if (!res.ok) throw new Error(`查询云盘文件失败 (${res.status})`);
-    const data = await res.json();
+    if (!res.ok) throw new Error(`查询云盘文件失败 (${res.status})：${res.text.slice(0, 120)}`);
+    const data = JSON.parse(res.text || '{}');
     if (data.files && data.files.length > 0) {
       this.fileId = data.files[0].id;
       return this.fileId;
@@ -312,7 +408,7 @@ const GoogleDriveSync = {
   async downloadFile(fileId) {
     const res = await this.driveFetch(`https://www.googleapis.com/drive/v3/files/${fileId}?alt=media`);
     if (!res.ok) throw new Error(`拉取云盘数据失败 (${res.status})`);
-    return await res.json();
+    return JSON.parse(res.text || '{}');
   },
 
   async uploadFile(payloadObj) {
@@ -337,8 +433,8 @@ const GoogleDriveSync = {
       headers: { 'Content-Type': `multipart/related; boundary=${boundary}` },
       body
     });
-    if (!res.ok) throw new Error(`上传云盘失败 (${res.status})`);
-    const saved = await res.json();
+    if (!res.ok) throw new Error(`上传云盘失败 (${res.status})：${res.text.slice(0, 120)}`);
+    const saved = JSON.parse(res.text || '{}');
     this.fileId = saved.id;
     return saved;
   },
@@ -364,7 +460,6 @@ const GoogleDriveSync = {
       else if (!r) merged.logs[ds] = l;
       else merged.logs[ds] = (r.updatedAt || 0) > (l.updatedAt || 0) ? r : l;
     });
-    // Derive latest dumbbell weights chronologically from merged logs
     const derivedWeights = Object.assign({}, remote.lastWeights || {}, local.lastWeights || {});
     Object.keys(merged.logs).sort().forEach(ds => {
       const exs = merged.logs[ds]?.exercises || {};
@@ -385,7 +480,6 @@ const GoogleDriveSync = {
         const remote = await this.downloadFile(fid);
         finalState = this.mergeStates(localState, remote);
       }
-      // Strip private credentials before uploading to Drive!
       const cleanUpload = JSON.parse(JSON.stringify(finalState));
       if (cleanUpload.settings) {
         delete cleanUpload.settings.geminiApiKey;

@@ -12,6 +12,7 @@ import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.URLDecoder;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.Map;
@@ -20,20 +21,12 @@ import java.util.concurrent.Executors;
 
 /**
  * Lightweight 127.0.0.1 loopback HTTP server serving bundled assets/www/
- * and synchronously completing RFC 8252 Google OAuth2 loopback callbacks.
+ * and instantaneously capturing RFC 8252 Google OAuth2 loopback callbacks
+ * without blocking on background network I/O.
  */
 public class LocalAppServer {
-    public static class OAuthOutcome {
-        public final boolean ok;
-        public final String message;
-        public OAuthOutcome(boolean ok, String message) {
-            this.ok = ok;
-            this.message = message;
-        }
-    }
-
     public interface OAuthCallbackListener {
-        OAuthOutcome onOAuthCallbackSync(String code, String state, String error);
+        void onOAuthCodeCaptured(String code, String state, String error);
     }
 
     private final AssetManager assets;
@@ -113,25 +106,36 @@ public class LocalAppServer {
                 String code = params.get("code");
                 String state = params.get("state");
                 String error = params.get("error");
-                OAuthOutcome outcome = oauthListener != null
-                        ? oauthListener.onOAuthCallbackSync(code, state, error)
-                        : new OAuthOutcome(false, "应用回调未就绪");
 
-                String title = outcome.ok ? "Google 云盘授权成功" : "Google 授权失败";
-                String color = outcome.ok ? "#1b6b50" : "#b42318";
-                String safeMsg = escapeHtml(outcome.message == null ? "" : outcome.message);
-                String returnUrl = "intent://oauth-done#Intent;scheme=restartfitness;package=com.restart.fitness;end";
+                // Save immediately in <1ms; token exchange happens in foreground MainActivity!
+                if (oauthListener != null) {
+                    oauthListener.onOAuthCodeCaptured(code, state, error);
+                }
+
+                boolean hasCode = (error == null && code != null && !code.isEmpty());
+                String title = hasCode ? "已获取 Google 授权码" : "Google 授权未完成";
+                String accent = hasCode ? "#C8FF2E" : "#FF5A5F";
+                String msg = hasCode
+                        ? "正在返回「重启日志」前台完成云盘令牌交换，请稍候..."
+                        : ("授权返回错误：" + escapeHtml(error != null ? error : "未收到授权码"));
+
+                StringBuilder qsb = new StringBuilder();
+                if (code != null) qsb.append("code=").append(URLEncoder.encode(code, "UTF-8")).append("&");
+                if (state != null) qsb.append("state=").append(URLEncoder.encode(state, "UTF-8")).append("&");
+                if (error != null) qsb.append("error=").append(URLEncoder.encode(error, "UTF-8")).append("&");
+                String returnUrl = "intent://oauth-done?" + qsb + "#Intent;scheme=restartfitness;package=com.restart.fitness;end";
+
                 String html = "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"UTF-8\">"
                         + "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
                         + "<title>" + title + "</title></head>"
-                        + "<body style=\"font-family:sans-serif;text-align:center;padding:48px 20px;background:#f5f6f5;color:#121714;\">"
-                        + "<div style=\"max-width:360px;margin:0 auto;background:#fff;border:1px solid #e3e7e4;border-radius:16px;padding:28px 20px;\">"
-                        + "<h2 style=\"color:" + color + ";margin:0 0 12px;\">" + title + "</h2>"
-                        + "<p style=\"color:#58625d;font-size:14px;line-height:1.6;margin:0 0 22px;\">" + safeMsg + "</p>"
-                        + "<a href=\"" + returnUrl + "\" style=\"display:block;padding:13px 18px;background:#1b6b50;color:#fff;text-decoration:none;border-radius:10px;font-weight:700;font-size:15px;\">点击返回「重启日志」App</a>"
-                        + "<p style=\"color:#8a948e;font-size:12px;margin-top:14px;\">若未自动跳转，点上方绿色按钮或直接从后台切回 App 即可。</p>"
+                        + "<body style=\"font-family:sans-serif;text-align:center;padding:48px 20px;background:#0A0D12;color:#F4F7FB;\">"
+                        + "<div style=\"max-width:360px;margin:0 auto;background:#131822;border:1px solid #242E40;border-radius:18px;padding:28px 20px;\">"
+                        + "<h2 style=\"color:" + accent + ";margin:0 0 12px;\">" + title + "</h2>"
+                        + "<p style=\"color:#9AA6B8;font-size:14px;line-height:1.6;margin:0 0 22px;\">" + msg + "</p>"
+                        + "<a href=\"" + returnUrl + "\" style=\"display:block;padding:14px 18px;background:linear-gradient(135deg,#FF5A1F,#FF2E54);color:#fff;text-decoration:none;border-radius:12px;font-weight:700;font-size:15px;\">立即返回「重启日志」App</a>"
+                        + "<p style=\"color:#6E7B91;font-size:12px;margin-top:14px;\">若未自动跳回，点上方橙色按钮或直接从后台切回 App 即可自动完成连接。</p>"
                         + "</div>"
-                        + (outcome.ok ? "<script>setTimeout(function(){window.location.href='" + returnUrl + "';},350);</script>" : "")
+                        + "<script>setTimeout(function(){window.location.href='" + returnUrl + "';},150);</script>"
                         + "</body></html>";
                 sendResponse(out, "200 OK", "text/html; charset=utf-8", html.getBytes(StandardCharsets.UTF_8));
                 return;

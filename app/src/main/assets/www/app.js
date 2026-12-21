@@ -1,8 +1,17 @@
 // =========================================================
-// Main Mobile PWA Controller: State, Views, AI Nutrition, Voice Workout & Kegel Player
+// Main Mobile Controller: AM/PM Workout Split, Phase Music & Countdown Player,
+// Embedded Visuals/Video, AI Nutrition, Foreground OAuth & Diagnostics
 // =========================================================
 
 const STORAGE_KEY = 'restart_fitness_pwa_v1';
+
+const MOTIVATION_QUOTES = [
+  '🔥 趁午后暖和干完这一练，每组都在离 75kg 更近一步！',
+  '⚡ 今天的哑铃多推一组，明年的自己就多一分底气！',
+  '💪 上午没空没关系，把下午核心主训稳稳拿下就是胜利！',
+  '🎯 护好腰膝、守住热量缺口，春节前稳稳拿下阶段目标！',
+  '🚀 专注当下这一组，节奏音乐一响，状态自然拉满！'
+];
 
 function formatDate(d) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -21,9 +30,12 @@ function formatMMSS(sec) {
 
 function defaultState() {
   return {
-    version: 1,
-    theme: 'light',
+    version: 2,
+    theme: 'ember',
+    themeMigratedV13: true,
     voiceEnabled: true,
+    musicEnabled: true,
+    musicVolume: 0.42,
     profileUpdatedAt: Date.now(),
     metaUpdatedAt: Date.now(),
     profile: {
@@ -56,10 +68,16 @@ let state = (function loadState() {
     if (!raw) return defaultState();
     const parsed = JSON.parse(raw);
     const def = defaultState();
-    return Object.assign(def, parsed, {
+    const merged = Object.assign(def, parsed, {
       profile: Object.assign(def.profile, parsed.profile || {}),
       settings: Object.assign(def.settings, parsed.settings || {})
     });
+    // Upgrade legacy plain-white v1.2 users once to high-energy dark athletic theme
+    if (!parsed.themeMigratedV13) {
+      merged.theme = 'ember';
+      merged.themeMigratedV13 = true;
+    }
+    return merged;
   } catch (e) {
     return defaultState();
   }
@@ -70,12 +88,13 @@ let activeView = 'today';
 let activeProgressSeg = 'trends';
 let openMealKey = null;
 let pendingPhotoMealKey = null;
+let pendingAudioPhase = null;
+let pendingVideoVisualId = null;
 
 function persist(triggerCloud = true) {
   localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
   if (triggerCloud) {
     GoogleDriveSync.schedulePush(() => state, (merged) => {
-      // Preserve local credentials when merging remote
       const localSettings = state.settings;
       state = merged;
       state.settings = localSettings;
@@ -99,6 +118,8 @@ function getOrCreateLog(ds) {
       waterMl: 0,
       bodyStatus: '状态极佳',
       pelvicFloorSets: 0,
+      morningSkipped: false,
+      afternoonSkipped: false,
       morningCardio: { done: false, minutes: plan.morningMin },
       afternoonCardio: { done: false, minutes: plan.afternoonMin },
       exercises: Object.fromEntries(plan.exercises.map(ex => [ex.id, {
@@ -120,7 +141,10 @@ function getOrCreateLog(ds) {
       notes: ''
     };
   }
-  return state.logs[ds];
+  const log = state.logs[ds];
+  if (typeof log.morningSkipped !== 'boolean') log.morningSkipped = false;
+  if (typeof log.afternoonSkipped !== 'boolean') log.afternoonSkipped = false;
+  return log;
 }
 
 function touchLog(log) {
@@ -129,14 +153,27 @@ function touchLog(log) {
 
 function showToast(msg) {
   const el = document.getElementById('toast');
+  if (!el) return;
   el.textContent = msg;
   el.classList.add('show');
   clearTimeout(window._toastT);
-  window._toastT = setTimeout(() => el.classList.remove('show'), 2400);
+  window._toastT = setTimeout(() => el.classList.remove('show'), 2800);
+}
+
+function setDiagBox(elId, text, statusClass = '') {
+  const el = document.getElementById(elId);
+  if (!el) return;
+  el.style.display = text ? 'block' : 'none';
+  el.className = 'diag-box' + (statusClass ? ' ' + statusClass : '');
+  el.textContent = text || '';
+}
+
+function guessCardioVisualId(taskText) {
+  return (taskText || '').includes('拳击') ? 'cardio_boxing' : 'cardio_walk';
 }
 
 // =========================================================
-// Calculations
+// Calculations (AM / PM Split Aware)
 // =========================================================
 function calcMeals(log) {
   let kcal = log.extraCalories || 0;
@@ -156,14 +193,32 @@ function calcWorkout(log, dow) {
   const plan = WEEKLY_WORKOUTS[dow];
   if (log.mode !== 'normal') {
     const d = (log.morningCardio.done || log.afternoonCardio.done) ? 1 : 0;
-    return { done: d, total: 1, pct: d * 100 };
+    return { done: d, total: 1, pct: d * 100, morningSkipped: false, afternoonSkipped: false };
   }
-  let total = plan.exercises.length;
-  let done = 0;
-  if (plan.morningMin > 0) { total++; if (log.morningCardio.done) done++; }
-  if (plan.afternoonMin > 0) { total++; if (log.afternoonCardio.done) done++; }
-  plan.exercises.forEach(ex => { if (log.exercises[ex.id]?.done) done++; });
-  return { done, total, pct: total ? Math.round((done / total) * 100) : 0 };
+
+  let morningTotal = plan.morningMin > 0 ? 1 : 0;
+  let morningDone = (morningTotal && log.morningCardio.done) ? 1 : 0;
+  let afternoonTotal = plan.exercises.length + (plan.afternoonMin > 0 ? 1 : 0);
+  let afternoonDone = 0;
+  plan.exercises.forEach(ex => { if (log.exercises[ex.id]?.done) afternoonDone++; });
+  if (plan.afternoonMin > 0 && log.afternoonCardio.done) afternoonDone++;
+
+  const activeTotal = (log.morningSkipped ? 0 : morningTotal) + (log.afternoonSkipped ? 0 : afternoonTotal);
+  const activeDone = (log.morningSkipped ? 0 : morningDone) + (log.afternoonSkipped ? 0 : afternoonDone);
+
+  return {
+    done: activeDone,
+    total: activeTotal,
+    pct: activeTotal ? Math.round((activeDone / activeTotal) * 100) : (morningTotal + afternoonTotal > 0 ? 100 : 0),
+    hasMorningPlan: morningTotal > 0,
+    hasAfternoonPlan: afternoonTotal > 0,
+    morningDone,
+    morningTotal,
+    afternoonDone,
+    afternoonTotal,
+    morningSkipped: !!log.morningSkipped,
+    afternoonSkipped: !!log.afternoonSkipped
+  };
 }
 
 function getLatestWeight() {
@@ -196,15 +251,10 @@ function switchView(viewName) {
 
 function switchProgressSeg(seg) {
   activeProgressSeg = seg;
-  document.querySelectorAll('.seg-btn').forEach(b => b.classList.toggle('active', b.dataset.seg === seg));
+  document.querySelectorAll('.seg-btn[data-seg]').forEach(b => b.classList.toggle('active', b.dataset.seg === seg));
   document.querySelectorAll('.seg-panel').forEach(p => p.style.display = p.id === `seg-${seg}` ? 'block' : 'none');
 }
 
-function openDatePicker() {
-  const inp = document.getElementById('hiddenDatePicker');
-  if (inp.showPicker) inp.showPicker();
-  else inp.click();
-}
 function selectDate(ds) { if (!ds) return; selectedDate = ds; renderCurrent(); }
 function shiftDate(delta) {
   const d = parseLocalDate(selectedDate);
@@ -256,7 +306,6 @@ function renderToday() {
   }
   document.getElementById('weekStrip').innerHTML = stripHtml;
 
-  // Notice
   const noticeEl = document.getElementById('modeNoticeArea');
   noticeEl.innerHTML = MODE_NOTICES[log.mode] ? `<div class="notice-bar">${MODE_NOTICES[log.mode]}</div>` : '';
 
@@ -272,17 +321,39 @@ function renderToday() {
   document.getElementById('heroWeightText').textContent = `${latestW.toFixed(1)} kg`;
   document.getElementById('heroCnyCountdown').textContent = diffDays > 0 ? `距春节 ${diffDays} 天` : '春节快乐';
   document.getElementById('heroTargetDelta').textContent = `年前目标 ${targetWeight} kg`;
+  document.getElementById('heroMotivationQuote').textContent = MOTIVATION_QUOTES[d.getDate() % MOTIVATION_QUOTES.length];
   document.getElementById('heroCalVal').textContent = `${mt.kcal} / ${calorieTarget}`;
   document.getElementById('heroProVal').textContent = `${mt.protein} / ${proteinTarget}g`;
-  document.getElementById('heroWoVal').textContent = wp.total === 0 ? '休息日' : `${wp.pct}%`;
+  document.getElementById('heroWoVal').textContent = (wp.hasMorningPlan || wp.hasAfternoonPlan || log.mode !== 'normal')
+    ? `${wp.pct}%${wp.morningSkipped ? ' (上午休)' : ''}`
+    : '休息日';
 
-  const startBtn = document.getElementById('heroStartBtn');
-  if (wp.total === 0) {
-    startBtn.textContent = '今日全休 · 查看超市备餐清单';
-    startBtn.onclick = () => { switchView('progress'); switchProgressSeg('grocery'); };
+  const aftBtn = document.getElementById('heroStartAfternoonBtn');
+  const morBtn = document.getElementById('heroStartMorningBtn');
+  if (!wp.hasAfternoonPlan && !wp.hasMorningPlan && log.mode === 'normal') {
+    aftBtn.textContent = '🛒 今日全休 · 查看超市备餐';
+    aftBtn.onclick = () => { switchView('progress'); switchProgressSeg('grocery'); };
+    morBtn.style.display = 'none';
   } else {
-    startBtn.textContent = wp.pct >= 100 ? '✓ 今日运动已完成 · 再次进入带练' : '▶ 开始今天运动（语音＋倒计时带练）';
-    startBtn.onclick = () => startGuidedWorkout();
+    aftBtn.style.display = 'flex';
+    aftBtn.textContent = wp.afternoonSkipped
+      ? '下午已跳过 · 点此恢复'
+      : (wp.afternoonTotal > 0 && wp.afternoonDone >= wp.afternoonTotal ? '✓ 下午主训完成 · 复练' : '🔥 下午主训（音乐＋语音）');
+    aftBtn.onclick = () => {
+      if (wp.afternoonSkipped) { toggleSessionSkip('afternoon'); return; }
+      startGuidedWorkout('afternoon');
+    };
+
+    if (wp.hasMorningPlan && log.mode === 'normal') {
+      morBtn.style.display = 'flex';
+      morBtn.textContent = wp.morningSkipped ? '上午已跳' : (wp.morningDone ? '✓ 上午完成' : '☀️ 上午有氧');
+      morBtn.onclick = () => {
+        if (wp.morningSkipped) { switchView('workout'); return; }
+        startGuidedWorkout('morning');
+      };
+    } else {
+      morBtn.style.display = 'none';
+    }
   }
 
   // Body & Water
@@ -355,7 +426,7 @@ function renderDiet() {
       ${(m.aiSummary || m.aiTip) ? `
         <div class="ai-feedback">
           ${m.aiSummary ? `<div><strong>AI 营养拆解：</strong>${escAttr(m.aiSummary)}</div>` : ''}
-          ${m.aiTip ? `<div style="margin-top:2px; color:var(--accent);">建议：${escAttr(m.aiTip)}</div>` : ''}
+          ${m.aiTip ? `<div style="margin-top:2px; color:var(--volt);">建议：${escAttr(m.aiTip)}</div>` : ''}
         </div>` : ''}
 
       <details class="clean-details" ${openMealKey === def.key ? 'open' : ''} ontoggle="if(this.open){openMealKey='${def.key}'}else if(openMealKey==='${def.key}'){openMealKey=null}">
@@ -404,7 +475,7 @@ async function runMealAI(mealKey, imageBase64 = null, mimeType = null) {
     touchLog(log);
     persist(true);
     renderDiet();
-    showToast(`已更新：${result.kcal} kcal / ${result.protein}g 蛋白`);
+    showToast(`✓ 已更新：${result.kcal} kcal / ${result.protein}g 蛋白`);
   } catch (err) {
     showToast(err.message || 'AI 计算失败');
   } finally {
@@ -423,7 +494,6 @@ function handleMealPhotoSelected(e) {
   if (!file || !pendingPhotoMealKey) return;
   const mealKey = pendingPhotoMealKey;
 
-  // Compress image smoothly via canvas before calling Gemini Multimodal
   const img = new Image();
   const reader = new FileReader();
   reader.onload = () => {
@@ -448,8 +518,22 @@ function handleMealPhotoSelected(e) {
 }
 
 // =========================================================
-// View 3: Workout Checklist
+// View 3: Workout Checklist (Explicit Morning / Afternoon Split + Visual Guides)
 // =========================================================
+function toggleSessionSkip(session) {
+  const log = getOrCreateLog(selectedDate);
+  if (session === 'morning') {
+    log.morningSkipped = !log.morningSkipped;
+    showToast(log.morningSkipped ? '已标记跳过今日上午场（上班日安心专注下午）' : '已恢复今日上午场计划');
+  } else {
+    log.afternoonSkipped = !log.afternoonSkipped;
+    showToast(log.afternoonSkipped ? '已标记跳过今日下午场，好好休息' : '已恢复今日下午场计划');
+  }
+  touchLog(log);
+  persist(true);
+  renderCurrent();
+}
+
 function renderWorkoutView() {
   const log = getOrCreateLog(selectedDate);
   const dow = parseLocalDate(selectedDate).getDay();
@@ -459,87 +543,232 @@ function renderWorkoutView() {
   document.getElementById('woViewTitle').textContent = plan.title;
   document.getElementById('woViewDesc').textContent = special
     ? MODE_NOTICES[log.mode]
-    : (plan.exercises.length
-      ? `上午有氧 ${plan.morningMin}分 ＋ ${plan.exercises.length}个护腰力量动作 ＋ 收尾 ${plan.afternoonMin}分`
-      : '今日为适度休息恢复日，让肌肉与腰椎充分回血');
+    : (plan.exercises.length || plan.morningMin || plan.afternoonMin
+      ? '上午与下午完全拆分，上班日可一键跳过上午，趁下午暖和做完核心主训，避开寒冷夜晚。'
+      : '今日为完整休息日，专注吃够蛋白与超市备餐。');
 
   document.getElementById('kegelSetsSelect').value = String(log.pelvicFloorSets || 0);
 
-  let html = '<div class="list-group">';
+  const area = document.getElementById('workoutSessionsArea');
   if (special) {
-    html += `<label class="list-row ${log.morningCardio.done ? 'is-done' : ''}" style="cursor:pointer;">
-      <input type="checkbox" ${log.morningCardio.done ? 'checked' : ''} onchange="updateCardio('morningCardio', this.checked)" />
-      <div class="row-body"><div class="row-title">特殊模式：遵医嘱或按体感轻松散步</div></div>
-    </label>`;
-  } else {
-    if (plan.morningMin > 0) {
-      html += `<label class="list-row ${log.morningCardio.done ? 'is-done' : ''}" style="cursor:pointer;">
+    area.innerHTML = `<div class="session-card afternoon-card">
+      <div class="card-head">
+        <span class="card-title">特殊恢复模式</span>
+        <button class="btn btn-sm btn-primary" onclick="startGuidedWorkout('all')">▶ 温和散步计时</button>
+      </div>
+      <label class="list-row ${log.morningCardio.done ? 'is-done' : ''}" style="cursor:pointer; border:none; padding:4px 0;">
         <input type="checkbox" ${log.morningCardio.done ? 'checked' : ''} onchange="updateCardio('morningCardio', this.checked)" />
-        <div class="row-body">
-          <div class="row-top">
-            <span class="row-title">上午：${plan.morningTask}</span>
-            <a href="${biliSearchUrl(plan.morningVideo)}" target="_blank" rel="noopener" style="font-size:12px; color:var(--accent); text-decoration:none; font-weight:600;" onclick="event.stopPropagation()">B站 ↗</a>
-          </div>
-          <div class="row-meta">计划 ${plan.morningMin} 分钟 · ${plan.morningTip}</div>
-        </div>
-      </label>`;
-    }
+        <div class="row-body"><div class="row-title">遵医嘱或按体感轻松散步 15–20 分钟</div></div>
+      </label>
+    </div>`;
+    return;
+  }
 
-    plan.exercises.forEach(ex => {
-      const entry = log.exercises[ex.id] || { done: false, weight: ex.defaultW };
-      const vUrl = biliSearchUrl(EXERCISE_VIDEO_KEYWORDS[ex.id] || (ex.name + ' 标准动作 教学'));
-      html += `<div class="list-row ${entry.done ? 'is-done' : ''}">
-        <input type="checkbox" ${entry.done ? 'checked' : ''} onchange="updateExercise('${ex.id}', 'done', this.checked)" />
-        <div class="row-body">
-          <div class="row-top">
-            <span class="row-title">${ex.name}</span>
-            <a href="${vUrl}" target="_blank" rel="noopener" style="font-size:12px; color:var(--accent); text-decoration:none; font-weight:600;">B站视频 ↗</a>
+  let html = '';
+
+  // ---- SESSION 1: MORNING CARDIO (OPTIONAL / SKIPPABLE) ----
+  if (plan.morningMin > 0) {
+    const mVisId = guessCardioVisualId(plan.morningTask);
+    const badge = log.morningSkipped
+      ? '<span class="session-badge badge-skip">今天不练 · 已跳过</span>'
+      : (log.morningCardio.done ? '<span class="session-badge badge-done">✓ 已完成</span>' : '<span class="session-badge badge-morning">☀️ 上午场 · 可选</span>');
+
+    html += `<div class="session-card morning-card ${log.morningSkipped ? 'is-skipped' : ''}">
+      <div class="card-head">
+        <div>
+          <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+            <span class="card-title">☀️ 上午场（上班日可跳过）</span>
+            ${badge}
           </div>
-          <div style="display:flex; justify-content:space-between; align-items:center; margin-top:4px; gap:8px;">
-            <span class="row-meta" style="margin:0;">${ex.sets}</span>
-            ${ex.defaultW > 0
-              ? `<span style="display:inline-flex; align-items:center; gap:4px; font-size:12px;"><input type="number" step="0.5" style="width:58px; padding:3px 6px; text-align:center;" value="${entry.weight}" onchange="updateExercise('${ex.id}', 'weight', parseFloat(this.value)||0)" /> kg/只</span>`
-              : `<span class="row-meta" style="margin:0;">徒手</span>`}
-          </div>
-          <details class="clean-details"><summary>查看护腰要点</summary><div class="detail-panel">${ex.tip}</div></details>
+          <div class="row-meta">建议 08:30–10:30 · 离职前上班没空可直接点右侧跳过</div>
         </div>
+      </div>
+
+      <div style="display:flex; gap:8px; margin-bottom:10px;">
+        <button class="btn btn-sm btn-volt" style="flex:1;" ${log.morningSkipped ? 'disabled style="flex:1;opacity:0.45;"' : ''} onclick="startGuidedWorkout('morning')">▶ 开始上午带练（音乐＋倒数）</button>
+        <button class="btn btn-sm" onclick="toggleSessionSkip('morning')">${log.morningSkipped ? '↩ 恢复上午' : '⏭ 今天不练'}</button>
+      </div>
+
+      ${log.morningSkipped ? '<div class="row-meta">已跳过今日上午有氧，不会扣减今日训练完成率。</div>' : `
+        <div class="list-group">
+          <div class="list-row ${log.morningCardio.done ? 'is-done' : ''}" style="border-bottom:none; padding-bottom:4px;">
+            <input type="checkbox" ${log.morningCardio.done ? 'checked' : ''} onchange="updateCardio('morningCardio', this.checked)" />
+            <div class="row-body">
+              <div class="row-top">
+                <span class="row-title">${plan.morningTask}（${plan.morningMin} 分钟）</span>
+                <a href="${biliSearchUrl(plan.morningVideo)}" target="_blank" rel="noopener" style="font-size:12px; color:var(--cyan); text-decoration:none; font-weight:700;">B站 ↗</a>
+              </div>
+              <div class="row-meta">${plan.morningTip}</div>
+              <details class="clean-details" ontoggle="if(this.open) hydrateVisualSlot('vis-morning-${mVisId}', '${mVisId}')">
+                <summary>▸ 展开内嵌动作动画 / 绑定本地视频</summary>
+                <div class="detail-panel" style="margin-top:6px;">
+                  <div class="visual-stage" id="vis-morning-${mVisId}"></div>
+                  <div style="display:flex; gap:8px;">
+                    <button class="btn btn-sm" onclick="triggerCustomVideo('${mVisId}')">📹 绑定本地参考视频 (.mp4)</button>
+                    <button class="btn btn-sm" onclick="clearCustomVideo('${mVisId}')">恢复动画</button>
+                  </div>
+                </div>
+              </details>
+            </div>
+          </div>
+        </div>
+      `}
+    </div>`;
+  }
+
+  // ---- SESSION 2: AFTERNOON MAIN STRENGTH + FINISHER ----
+  if (plan.exercises.length > 0 || plan.afternoonMin > 0) {
+    const aftBadge = log.afternoonSkipped
+      ? '<span class="session-badge badge-skip">今天不练 · 已跳过</span>'
+      : '<span class="session-badge badge-afternoon">🔥 下午主训 · 避开冷夜</span>';
+
+    html += `<div class="session-card afternoon-card ${log.afternoonSkipped ? 'is-skipped' : ''}">
+      <div class="card-head">
+        <div>
+          <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+            <span class="card-title">🔥 下午场（核心力量＋燃脂收尾）</span>
+            ${aftBadge}
+          </div>
+          <div class="row-meta">建议 14:30–17:30（一天最暖和时段，练完洗个热水澡吃晚饭）</div>
+        </div>
+      </div>
+
+      <div style="display:flex; gap:8px; margin-bottom:10px;">
+        <button class="btn btn-primary" style="flex:1;" ${log.afternoonSkipped ? 'disabled style="flex:1;opacity:0.45;"' : ''} onclick="startGuidedWorkout('afternoon')">🔥 开始下午主训（动感音乐＋倒数）</button>
+        <button class="btn btn-sm" onclick="toggleSessionSkip('afternoon')">${log.afternoonSkipped ? '↩ 恢复下午' : '⏭ 跳过下午'}</button>
       </div>`;
-    });
 
-    if (plan.afternoonMin > 0) {
-      html += `<label class="list-row ${log.afternoonCardio.done ? 'is-done' : ''}" style="cursor:pointer;">
-        <input type="checkbox" ${log.afternoonCardio.done ? 'checked' : ''} onchange="updateCardio('afternoonCardio', this.checked)" />
-        <div class="row-body">
-          <div class="row-top">
-            <span class="row-title">收尾：${plan.afternoonTask}</span>
-            <a href="${biliSearchUrl(plan.afternoonVideo)}" target="_blank" rel="noopener" style="font-size:12px; color:var(--accent); text-decoration:none; font-weight:600;" onclick="event.stopPropagation()">B站 ↗</a>
+    if (log.afternoonSkipped) {
+      html += '<div class="row-meta">已标记今日下午休息，明早继续稳步推进。</div>';
+    } else {
+      html += '<div class="list-group">';
+      plan.exercises.forEach(ex => {
+        const entry = log.exercises[ex.id] || { done: false, weight: ex.defaultW };
+        const vUrl = biliSearchUrl(EXERCISE_VIDEO_KEYWORDS[ex.id] || (ex.name + ' 标准动作 教学'));
+        html += `<div class="list-row ${entry.done ? 'is-done' : ''}">
+          <input type="checkbox" ${entry.done ? 'checked' : ''} onchange="updateExercise('${ex.id}', 'done', this.checked)" />
+          <div class="row-body">
+            <div class="row-top">
+              <span class="row-title">${ex.name}</span>
+              <a href="${vUrl}" target="_blank" rel="noopener" style="font-size:12px; color:var(--accent); text-decoration:none; font-weight:700;">B站教学 ↗</a>
+            </div>
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-top:4px; gap:8px;">
+              <span class="row-meta" style="margin:0;">${ex.sets}</span>
+              ${ex.defaultW > 0
+                ? `<span style="display:inline-flex; align-items:center; gap:4px; font-size:12px; font-weight:700;"><input type="number" step="0.5" style="width:60px; padding:3px 6px; text-align:center;" value="${entry.weight}" onchange="updateExercise('${ex.id}', 'weight', parseFloat(this.value)||0)" /> kg/只</span>`
+                : `<span class="row-meta" style="margin:0;">徒手 / 护腰</span>`}
+            </div>
+            <details class="clean-details" ontoggle="if(this.open) hydrateVisualSlot('vis-ex-${ex.id}', '${ex.id}')">
+              <summary>▸ 动作动画演示 / 护腰要点 / 嵌入本地视频</summary>
+              <div class="detail-panel" style="margin-top:6px;">
+                <div class="visual-stage" id="vis-ex-${ex.id}"></div>
+                <div style="margin-bottom:8px;"><strong>护腰要点：</strong>${ex.tip}</div>
+                <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                  <button class="btn btn-sm" onclick="triggerCustomVideo('${ex.id}')">📹 绑定本地参考视频 (.mp4)</button>
+                  <button class="btn btn-sm" onclick="clearCustomVideo('${ex.id}')">恢复矢量动画</button>
+                </div>
+              </div>
+            </details>
           </div>
-          <div class="row-meta">计划 ${plan.afternoonMin} 分钟</div>
-        </div>
-      </label>`;
+        </div>`;
+      });
+
+      if (plan.afternoonMin > 0) {
+        const aVisId = guessCardioVisualId(plan.afternoonTask);
+        html += `<div class="list-row ${log.afternoonCardio.done ? 'is-done' : ''}" style="border-bottom:none; padding-bottom:4px;">
+          <input type="checkbox" ${log.afternoonCardio.done ? 'checked' : ''} onchange="updateCardio('afternoonCardio', this.checked)" />
+          <div class="row-body">
+            <div class="row-top">
+              <span class="row-title">收尾燃脂：${plan.afternoonTask}（${plan.afternoonMin} 分钟）</span>
+              <a href="${biliSearchUrl(plan.afternoonVideo)}" target="_blank" rel="noopener" style="font-size:12px; color:var(--accent); text-decoration:none; font-weight:700;">B站 ↗</a>
+            </div>
+            <div class="row-meta">力量练完接着做低冲击有氧，燃脂效率翻倍。</div>
+            <details class="clean-details" ontoggle="if(this.open) hydrateVisualSlot('vis-aft-${aVisId}', '${aVisId}')">
+              <summary>▸ 展开收尾动作动画 / 绑定本地视频</summary>
+              <div class="detail-panel" style="margin-top:6px;">
+                <div class="visual-stage" id="vis-aft-${aVisId}"></div>
+                <div style="display:flex; gap:8px;">
+                  <button class="btn btn-sm" onclick="triggerCustomVideo('${aVisId}')">📹 绑定本地视频</button>
+                  <button class="btn btn-sm" onclick="clearCustomVideo('${aVisId}')">恢复动画</button>
+                </div>
+              </div>
+            </details>
+          </div>
+        </div>`;
+      }
+      html += '</div>';
+    }
+    html += '</div>';
+  }
+
+  if (!html) {
+    html = `<div class="card"><div class="row-meta" style="text-align:center; padding:16px 0;">周日完整休息日：不用打卡力量，去超市买齐下周平价鸡胸/红薯/蔬菜即可！</div></div>`;
+  }
+  area.innerHTML = html;
+}
+
+function hydrateVisualSlot(domId, visualId) {
+  const el = document.getElementById(domId);
+  if (el && window.ExerciseVisuals) {
+    ExerciseVisuals.renderInto(el, visualId);
+  }
+}
+
+function triggerCustomVideo(visualId) {
+  pendingVideoVisualId = visualId;
+  document.getElementById('customVideoInput').click();
+}
+
+async function handleCustomVideoSelected(e) {
+  const file = e.target.files?.[0];
+  e.target.value = '';
+  if (!file || !pendingVideoVisualId) return;
+  try {
+    await MediaStore.save('video_' + pendingVideoVisualId, file, file.name);
+    showToast(`✓ 已将该视频离线嵌入动作（${file.name}）`);
+    if (document.getElementById('playerOverlay').classList.contains('open')) {
+      const st = player.steps[player.idx];
+      if (st && st.visualId === pendingVideoVisualId) {
+        ExerciseVisuals.renderInto(document.getElementById('playerVisualBox'), st.visualId);
+      }
+    }
+    renderWorkoutView();
+  } catch (err) {
+    showToast('保存本地视频失败：' + (err.message || err));
+  }
+}
+
+async function clearCustomVideo(visualId) {
+  await MediaStore.remove('video_' + visualId);
+  showToast('已恢复内置矢量动作动画');
+  if (document.getElementById('playerOverlay').classList.contains('open')) {
+    const st = player.steps[player.idx];
+    if (st && st.visualId === visualId) {
+      ExerciseVisuals.renderInto(document.getElementById('playerVisualBox'), st.visualId);
     }
   }
-  html += '</div>';
-  document.getElementById('workoutChecklistArea').innerHTML = html;
+  renderWorkoutView();
 }
 
 // =========================================================
-// FULL-SCREEN GUIDED VOICE WORKOUT PLAYER & KEGEL PLAYER
+// FULL-SCREEN GUIDED WORKOUT PLAYER (PHASE MUSIC + COUNTDOWN ALERTS + VISUALS)
 // =========================================================
 let player = {
   mode: 'workout', // 'workout' | 'kegel'
+  scope: 'afternoon',
   steps: [],
   idx: 0,
   currentSet: 1,
   phase: 'work', // 'work' | 'rest'
   secLeft: 0,
+  totalSec: 0,
   endAt: 0,
   lastAnnouncedSec: -1,
   running: false,
   timerId: null
 };
 
-function startGuidedWorkout() {
+function startGuidedWorkout(scope = 'afternoon') {
   VoiceCoach.unlock();
   const log = getOrCreateLog(selectedDate);
   const dow = parseLocalDate(selectedDate).getDay();
@@ -549,6 +778,9 @@ function startGuidedWorkout() {
   if (log.mode !== 'normal') {
     steps.push({
       kind: 'cardio',
+      sessionLabel: '恢复场',
+      musicPhase: 'warmup',
+      visualId: 'cardio_walk',
       cardioKey: 'morningCardio',
       title: '温和散步恢复',
       subtitle: '特殊模式 · 计划 20 分钟',
@@ -557,9 +789,15 @@ function startGuidedWorkout() {
       videoUrl: ''
     });
   } else {
-    if (plan.morningMin > 0) {
+    const wantMorning = (scope === 'morning' || scope === 'all') && plan.morningMin > 0 && !log.morningSkipped;
+    const wantAfternoon = (scope === 'afternoon' || scope === 'all') && !log.afternoonSkipped;
+
+    if (wantMorning) {
       steps.push({
         kind: 'cardio',
+        sessionLabel: '上午场',
+        musicPhase: 'cardio',
+        visualId: guessCardioVisualId(plan.morningTask),
         cardioKey: 'morningCardio',
         title: plan.morningTask,
         subtitle: `上午有氧 · 计划 ${plan.morningMin} 分钟`,
@@ -568,48 +806,71 @@ function startGuidedWorkout() {
         videoUrl: biliSearchUrl(plan.morningVideo)
       });
     }
-    plan.exercises.forEach(ex => {
-      const entry = log.exercises[ex.id] || { done: false, weight: ex.defaultW };
-      steps.push({
-        kind: 'strength',
-        exId: ex.id,
-        title: ex.name,
-        subtitle: `目标：${ex.sets}`,
-        totalSets: ex.totalSets || 3,
-        restSec: ex.restSec || 60,
-        timedSec: ex.timedSec || 0,
-        defaultW: ex.defaultW,
-        weight: entry.weight,
-        tip: ex.tip,
-        videoUrl: biliSearchUrl(EXERCISE_VIDEO_KEYWORDS[ex.id] || (ex.name + ' 标准动作 教学'))
+
+    if (wantAfternoon) {
+      if (plan.exercises.length > 0) {
+        // Add a quick 2-minute guided warmup before strength
+        steps.push({
+          kind: 'warmup',
+          sessionLabel: '下午场 · 激活',
+          musicPhase: 'warmup',
+          visualId: 'cardio_walk',
+          title: '2 分钟关节动态热身',
+          subtitle: '绕肩＋原地高抬膝摆臂，把体温拉起来！',
+          durationSec: 120,
+          tip: '长沙冬天冷，先热身 2 分钟让肩肘和膝关节分泌润滑液，再抓哑铃更安全。',
+          videoUrl: ''
+        });
+      }
+      plan.exercises.forEach(ex => {
+        const entry = log.exercises[ex.id] || { done: false, weight: ex.defaultW };
+        steps.push({
+          kind: 'strength',
+          sessionLabel: '下午场',
+          musicPhase: 'strength',
+          visualId: ex.id,
+          exId: ex.id,
+          title: ex.name,
+          subtitle: `目标：${ex.sets}`,
+          totalSets: ex.totalSets || 3,
+          restSec: ex.restSec || 60,
+          timedSec: ex.timedSec || 0,
+          defaultW: ex.defaultW,
+          weight: entry.weight,
+          tip: ex.tip,
+          videoUrl: biliSearchUrl(EXERCISE_VIDEO_KEYWORDS[ex.id] || (ex.name + ' 标准动作 教学'))
+        });
       });
-    });
-    if (plan.afternoonMin > 0) {
-      steps.push({
-        kind: 'cardio',
-        cardioKey: 'afternoonCardio',
-        title: plan.afternoonTask,
-        subtitle: `练后收尾 · 计划 ${plan.afternoonMin} 分钟`,
-        durationSec: plan.afternoonMin * 60,
-        tip: '保持顺畅呼吸，练完及时补水 300ml。',
-        videoUrl: biliSearchUrl(plan.afternoonVideo)
-      });
+      if (plan.afternoonMin > 0) {
+        steps.push({
+          kind: 'cardio',
+          sessionLabel: '下午场 · 收尾',
+          musicPhase: 'cardio',
+          visualId: guessCardioVisualId(plan.afternoonTask),
+          cardioKey: 'afternoonCardio',
+          title: plan.afternoonTask,
+          subtitle: `收尾燃脂 · 计划 ${plan.afternoonMin} 分钟`,
+          durationSec: plan.afternoonMin * 60,
+          tip: '高燃节拍已开启！保持顺畅呼吸，练完及时补水 300ml。',
+          videoUrl: biliSearchUrl(plan.afternoonVideo)
+        });
+      }
     }
   }
 
   if (!steps.length) {
-    showToast('今天是完整休息日，不需要开练');
+    showToast(scope === 'morning' ? '今天上午无计划或已跳过' : '今天下午无训练计划（或已跳过）');
     return;
   }
 
-  // Jump to first undone step automatically
   let startIdx = steps.findIndex(st => {
+    if (st.kind === 'warmup') return true;
     if (st.kind === 'cardio') return !log[st.cardioKey]?.done;
     return !log.exercises[st.exId]?.done;
   });
   if (startIdx < 0) startIdx = 0;
 
-  player = { mode: 'workout', steps, idx: startIdx, currentSet: 1, phase: 'work', secLeft: 0, endAt: 0, lastAnnouncedSec: -1, running: false, timerId: null };
+  player = { mode: 'workout', scope, steps, idx: startIdx, currentSet: 1, phase: 'work', secLeft: 0, totalSec: 0, endAt: 0, lastAnnouncedSec: -1, running: false, timerId: null };
   document.body.style.overflow = 'hidden';
   document.getElementById('playerOverlay').classList.add('open');
   VoiceCoach.acquireWakeLock();
@@ -618,25 +879,41 @@ function startGuidedWorkout() {
 
 function startKegelPlayer() {
   VoiceCoach.unlock();
+  WorkoutMusic.stop();
   const steps = [
-    { kind: 'kegel', title: '准备：腹式呼吸与放松', subtitle: '仰卧屈膝或坐姿靠背，自然呼吸', durationSec: 30, voiceStart: '准备开始盆底肌训练，先做 30 秒腹式呼吸，放松腹部、臀部和大腿。', tip: '想象轻轻收住尿意和排气感，不要夹臀、不要憋气。' }
+    { kind: 'kegel', visualId: 'kegel', title: '准备：腹式呼吸与放松', subtitle: '仰卧屈膝或坐姿靠背，自然呼吸', durationSec: 30, voiceStart: '准备开始盆底肌训练，先做 30 秒腹式呼吸，放松腹部、臀部和大腿。', tip: '想象轻轻收住尿意和排气感，不要夹臀、不要憋气。' }
   ];
   for (let i = 1; i <= 8; i++) {
-    steps.push({ kind: 'kegel', title: `慢速凯格尔 · 第 ${i}/8 次`, subtitle: '轻柔向上收紧（保持呼吸）', durationSec: 3, voiceStart: `慢速第 ${i} 次，轻柔收紧，3、2、1`, tip: '只收会阴与盆底，不要抬屁股或收肚子憋气。' });
-    steps.push({ kind: 'kegel', isRelax: true, title: `彻底放松 · 第 ${i}/8 次`, subtitle: '完全松开盆底肌', durationSec: 6, voiceStart: '彻底放松，6秒', tip: '感受盆底完全沉下来、彻底松开，放松和收缩一样重要。' });
+    steps.push({ kind: 'kegel', visualId: 'kegel', title: `慢速凯格尔 · 第 ${i}/8 次`, subtitle: '轻柔向上收紧（保持呼吸）', durationSec: 3, voiceStart: `慢速第 ${i} 次，轻柔收紧，3、2、1`, tip: '只收会阴与盆底，不要抬屁股或收肚子憋气。' });
+    steps.push({ kind: 'kegel', visualId: 'kegel', isRelax: true, title: `彻底放松 · 第 ${i}/8 次`, subtitle: '完全松开盆底肌', durationSec: 6, voiceStart: '彻底放松，6秒', tip: '感受盆底完全沉下来、彻底松开，放松和收缩一样重要。' });
   }
   for (let i = 1; i <= 5; i++) {
-    steps.push({ kind: 'kegel', title: `快速凯格尔 · 第 ${i}/5 次`, subtitle: '轻快收紧 1 秒', durationSec: 1, voiceStart: `快速第 ${i} 次，收紧`, tip: '短促轻快收缩，马上放松。' });
-    steps.push({ kind: 'kegel', isRelax: true, title: `快速放松 · 第 ${i}/5 次`, subtitle: '松开 3 秒', durationSec: 3, voiceStart: '放松', tip: '保持自然呼吸。' });
+    steps.push({ kind: 'kegel', visualId: 'kegel', title: `快速凯格尔 · 第 ${i}/5 次`, subtitle: '轻快收紧 1 秒', durationSec: 1, voiceStart: `快速第 ${i} 次，收紧`, tip: '短促轻快收缩，马上放松。' });
+    steps.push({ kind: 'kegel', visualId: 'kegel', isRelax: true, title: `快速放松 · 第 ${i}/5 次`, subtitle: '松开 3 秒', durationSec: 3, voiceStart: '放松', tip: '保持自然呼吸。' });
   }
-  steps.push({ kind: 'kegel', isRelax: true, title: '练后充分放松', subtitle: '自然腹式呼吸 30 秒', durationSec: 30, voiceStart: '所有收缩已完成，最后做 30 秒自然呼吸彻底放松。', tip: '不要主动向下用力，完成后可起身走动。' });
+  steps.push({ kind: 'kegel', visualId: 'kegel', isRelax: true, title: '练后充分放松', subtitle: '自然腹式呼吸 30 秒', durationSec: 30, voiceStart: '所有收缩已完成，最后做 30 秒自然呼吸彻底放松。', tip: '不要主动向下用力，完成后可起身走动。' });
 
-  player = { mode: 'kegel', steps, idx: 0, currentSet: 1, phase: 'work', secLeft: 30, endAt: 0, lastAnnouncedSec: -1, running: false, timerId: null };
+  player = { mode: 'kegel', scope: 'kegel', steps, idx: 0, currentSet: 1, phase: 'work', secLeft: 30, totalSec: 30, endAt: 0, lastAnnouncedSec: -1, running: false, timerId: null };
   document.body.style.overflow = 'hidden';
   document.getElementById('playerOverlay').classList.add('open');
   VoiceCoach.acquireWakeLock();
   loadPlayerStep(true);
-  togglePlayerTimer(); // Auto-start Kegel voice rhythm
+  togglePlayerTimer();
+}
+
+function updatePlayerMusicUI(phase) {
+  const btn = document.getElementById('playerMusicBtn');
+  if (btn) btn.textContent = WorkoutMusic.enabled ? '🎵 开' : '🔇 音乐关';
+  const lbl = document.getElementById('playerMusicPhaseLabel');
+  if (lbl) {
+    if (player.mode === 'kegel') {
+      lbl.textContent = '🧘 盆底肌专注模式（静音背景）';
+    } else if (!WorkoutMusic.enabled) {
+      lbl.textContent = '🔇 动感音乐已静音（点右上角开启）';
+    } else {
+      lbl.textContent = '🎵 ' + WorkoutMusic.getPhaseLabel();
+    }
+  }
 }
 
 function loadPlayerStep(announce = true) {
@@ -644,73 +921,99 @@ function loadPlayerStep(announce = true) {
   player.running = false;
   const st = player.steps[player.idx];
   const ring = document.getElementById('playerRing');
-  ring.classList.remove('resting');
+  ring.classList.remove('resting', 'ending');
 
   document.getElementById('playerHeaderProgress').textContent = `步骤 ${player.idx + 1} / ${player.steps.length}`;
-  document.getElementById('playerVoiceBtn').textContent = VoiceCoach.enabled ? '🔊 语音开' : '🔇 静音';
+  document.getElementById('playerVoiceBtn').textContent = VoiceCoach.enabled ? '🔊 开' : '🔇 静';
   document.getElementById('playerTitle').textContent = st.title;
   document.getElementById('playerSubtitle').textContent = st.subtitle;
   document.getElementById('playerTipText').textContent = st.tip || '';
-  document.getElementById('playerVideoRow').innerHTML = st.videoUrl
-    ? `<a href="${st.videoUrl}" target="_blank" rel="noopener" style="color:var(--accent); font-weight:700; text-decoration:none; font-size:13px;">去 B 站看真人标准示范 ↗</a>`
-    : '';
+
+  // Hydrate embedded form animation or user's attached local MP4 video
+  const visBox = document.getElementById('playerVisualBox');
+  if (visBox && window.ExerciseVisuals) {
+    ExerciseVisuals.renderInto(visBox, st.visualId || 'cardio_walk');
+  }
+
+  let vidRowHtml = '';
+  if (st.videoUrl) {
+    vidRowHtml += `<a href="${st.videoUrl}" target="_blank" rel="noopener" style="color:var(--accent); font-weight:800; text-decoration:none; font-size:12.5px;">B站真人示范 ↗</a>`;
+  }
+  if (st.visualId && st.kind !== 'kegel') {
+    vidRowHtml += `<button class="btn btn-sm" style="min-height:26px; padding:2px 8px; font-size:11.5px;" onclick="triggerCustomVideo('${st.visualId}')">📹 替换本地视频</button>`;
+  }
+  document.getElementById('playerVideoRow').innerHTML = vidRowHtml;
 
   const weightBox = document.getElementById('playerWeightBox');
   const pBtn = document.getElementById('playerPrimaryBtn');
   const sBtn = document.getElementById('playerSecondaryBtn');
 
   if (st.kind === 'kegel') {
+    WorkoutMusic.stop();
     weightBox.style.display = 'none';
     player.phase = st.isRelax ? 'rest' : 'work';
     player.secLeft = st.durationSec;
+    player.totalSec = st.durationSec;
     ring.classList.toggle('resting', !!st.isRelax);
     document.getElementById('playerKicker').textContent = '男性盆底肌语音跟练';
     document.getElementById('playerClock').textContent = formatMMSS(player.secLeft);
     document.getElementById('playerClockLabel').textContent = st.isRelax ? '彻底放松中' : '轻柔收紧中';
     pBtn.textContent = '暂停 / 继续';
     sBtn.textContent = '下一步';
+    updatePlayerMusicUI('rest');
     if (announce && st.voiceStart) VoiceCoach.speak(st.voiceStart);
-  } else if (st.kind === 'cardio') {
+  } else if (st.kind === 'cardio' || st.kind === 'warmup') {
+    WorkoutMusic.stop();
     weightBox.style.display = 'none';
     player.phase = 'work';
     player.secLeft = st.durationSec;
-    document.getElementById('playerKicker').textContent = '低冲击室内有氧计时';
+    player.totalSec = st.durationSec;
+    document.getElementById('playerKicker').textContent = `${st.sessionLabel || '有氧'} · ${st.kind === 'warmup' ? '动态热身' : '低冲击室内有氧'}`;
     document.getElementById('playerClock').textContent = formatMMSS(player.secLeft);
-    document.getElementById('playerClockLabel').textContent = '点击下方开始倒计时';
-    pBtn.textContent = '▶ 开始有氧倒计时';
-    sBtn.textContent = '标记完成并下一步';
-    if (announce) VoiceCoach.speak(`开始${st.title}，计划${Math.round(st.durationSec / 60)}分钟，准备好请点击开始计时。`);
+    document.getElementById('playerClockLabel').textContent = '点下方开始倒计时（自动起音乐）';
+    pBtn.textContent = st.kind === 'warmup' ? '▶ 开始 2 分钟热身（启动热身律动）' : '▶ 开始有氧倒计时（启动高燃电音）';
+    sBtn.textContent = '跳过 / 下一步';
+    WorkoutMusic.phase = st.musicPhase || 'cardio';
+    updatePlayerMusicUI(st.musicPhase || 'cardio');
+    if (announce) VoiceCoach.speak(`准备开始${st.title}，点击开始按钮将同步播放动感音乐并倒计时。`);
   } else {
     // Strength
     weightBox.style.display = st.defaultW > 0 ? 'block' : 'none';
     if (st.defaultW > 0) document.getElementById('playerWeightVal').textContent = `${st.weight} kg`;
-    document.getElementById('playerKicker').textContent = `力量训练 · 第 ${player.currentSet} / ${st.totalSets} 组`;
+    document.getElementById('playerKicker').textContent = `${st.sessionLabel || '力量'} · 第 ${player.currentSet} / ${st.totalSets} 组`;
 
     if (player.phase === 'rest') {
       ring.classList.add('resting');
       player.secLeft = st.restSec;
+      player.totalSec = st.restSec;
       document.getElementById('playerClock').textContent = formatMMSS(player.secLeft);
-      document.getElementById('playerClockLabel').textContent = '组间休息中';
+      document.getElementById('playerClockLabel').textContent = '组间回气休息中';
       pBtn.textContent = `跳过休息，立刻开始第 ${player.currentSet} 组`;
       sBtn.textContent = '下一个动作';
+      WorkoutMusic.start('rest').then(() => updatePlayerMusicUI('rest'));
       startCountdownInterval();
     } else if (st.timedSec > 0) {
+      WorkoutMusic.stop();
       player.secLeft = st.timedSec;
+      player.totalSec = st.timedSec;
       document.getElementById('playerClock').textContent = formatMMSS(player.secLeft);
       document.getElementById('playerClockLabel').textContent = `计时保持 ${st.timedSec} 秒`;
-      pBtn.textContent = `▶ 开始第 ${player.currentSet} 组计时`;
+      pBtn.textContent = `▶ 开始第 ${player.currentSet} 组计时（启动重拍音乐）`;
       sBtn.textContent = '跳过本动作';
-      if (announce) VoiceCoach.speak(`${st.title}，第${player.currentSet}组，保持${st.timedSec}秒。`);
+      WorkoutMusic.phase = 'strength';
+      updatePlayerMusicUI('strength');
+      if (announce) VoiceCoach.speak(`${st.title}，第${player.currentSet}组，保持${st.timedSec}秒，准备好点开始。`);
     } else {
       document.getElementById('playerClock').textContent = `${player.currentSet}/${st.totalSets}`;
-      document.getElementById('playerClockLabel').textContent = '正在执行本组';
+      document.getElementById('playerClockLabel').textContent = '力量重拍律动中 · 稳控发力';
       pBtn.textContent = player.currentSet < st.totalSets
         ? `✓ 完成第 ${player.currentSet} 组，休息 ${st.restSec} 秒`
         : '✓ 完成最后一组，进入下一动作';
       sBtn.textContent = '跳过本动作';
+      WorkoutMusic.start('strength').then(() => updatePlayerMusicUI('strength'));
       if (announce) {
         const wText = st.defaultW > 0 ? `，单只哑铃 ${st.weight} 公斤` : '';
-        VoiceCoach.speak(`${st.title}${wText}，开始第 ${player.currentSet} 组。`);
+        VoiceCoach.speak(`${st.title}${wText}，开始第 ${player.currentSet} 组！`);
       }
     }
   }
@@ -724,16 +1027,29 @@ function tickPlayerCountdown() {
   document.getElementById('playerClock').textContent = formatMMSS(player.secLeft);
 
   const st = player.steps[player.idx];
+  const ring = document.getElementById('playerRing');
+
   if (st.kind !== 'kegel' && player.secLeft !== player.lastAnnouncedSec) {
     player.lastAnnouncedSec = player.secLeft;
-    if (player.secLeft === 10) VoiceCoach.speak('还剩 10 秒，准备就绪');
-    if (player.secLeft <= 3 && player.secLeft > 0) VoiceCoach.beep(660, 0.14);
+
+    // Visual urgency pulse in final 5 seconds
+    ring.classList.toggle('ending', player.secLeft > 0 && player.secLeft <= 5);
+
+    if (player.secLeft === 15 && player.totalSec >= 35) {
+      VoiceCoach.speak(player.phase === 'rest' ? '休息还剩 15 秒，准备拿稳哑铃！' : '还剩最后 15 秒，保持呼吸节奏！', 2200);
+    } else if (player.secLeft === 10 && player.totalSec >= 20) {
+      VoiceCoach.speak(player.phase === 'rest' ? '最后 10 秒，准备开练！' : '最后 10 秒，坚持住，别放弃！', 2000);
+    } else if (player.secLeft <= 5 && player.secLeft > 0) {
+      VoiceCoach.beepCountdown(player.secLeft);
+      VoiceCoach.speak(String(player.secLeft), 900);
+    }
   }
 
   if (player.secLeft <= 0) {
     clearInterval(player.timerId);
     player.running = false;
-    VoiceCoach.beep(980, 0.35);
+    ring.classList.remove('ending');
+    VoiceCoach.beepFinish();
 
     if (st.kind === 'kegel') {
       if (player.idx < player.steps.length - 1) {
@@ -743,9 +1059,12 @@ function tickPlayerCountdown() {
       } else {
         finishKegelSession();
       }
+    } else if (st.kind === 'warmup') {
+      VoiceCoach.speak('热身完成，身体热起来了，正式进入力量主训！');
+      advancePlayerStep();
     } else if (st.kind === 'cardio') {
       markPlayerStepDone(st);
-      VoiceCoach.speak('有氧倒计时结束，干得漂亮！');
+      VoiceCoach.speak('有氧倒计时结束，漂亮！');
       advancePlayerStep();
     } else if (player.phase === 'rest') {
       player.phase = 'work';
@@ -762,17 +1081,24 @@ function startCountdownInterval() {
   player.running = true;
   player.endAt = Date.now() + player.secLeft * 1000;
   player.lastAnnouncedSec = -1;
-  player.timerId = setInterval(tickPlayerCountdown, 250);
+  player.timerId = setInterval(tickPlayerCountdown, 200);
 }
 
 function togglePlayerTimer() {
+  const st = player.steps[player.idx];
   if (player.running) {
     player.secLeft = Math.max(0, Math.ceil((player.endAt - Date.now()) / 1000));
     clearInterval(player.timerId);
     player.running = false;
+    document.getElementById('playerRing').classList.remove('ending');
     document.getElementById('playerClockLabel').textContent = '已暂停';
+    if (st.kind !== 'kegel') WorkoutMusic.stop();
   } else {
-    document.getElementById('playerClockLabel').textContent = player.phase === 'rest' ? '休息倒计时中' : '进行中';
+    document.getElementById('playerClockLabel').textContent = player.phase === 'rest' ? '休息倒计时中' : '节奏进行中';
+    if (st.kind !== 'kegel') {
+      const mPhase = player.phase === 'rest' ? 'rest' : (st.musicPhase || 'cardio');
+      WorkoutMusic.start(mPhase).then(() => updatePlayerMusicUI(mPhase));
+    }
     startCountdownInterval();
   }
 }
@@ -784,10 +1110,10 @@ function handlePlayerPrimary() {
     togglePlayerTimer();
     return;
   }
-  if (st.kind === 'cardio') {
+  if (st.kind === 'cardio' || st.kind === 'warmup') {
     togglePlayerTimer();
-    document.getElementById('playerPrimaryBtn').textContent = player.running ? '⏸ 暂停倒计时' : '▶ 继续倒计时';
-    if (player.running) VoiceCoach.speak('开始计时，保持稳定呼吸！');
+    document.getElementById('playerPrimaryBtn').textContent = player.running ? '⏸ 暂停倒计时与音乐' : '▶ 继续倒计时';
+    if (player.running) VoiceCoach.speak(st.kind === 'warmup' ? '热身开始，跟着节拍动起来！' : '开始计时，跟着节拍保持呼吸！');
     return;
   }
   // Strength
@@ -801,6 +1127,7 @@ function handlePlayerPrimary() {
   if (st.timedSec > 0 && player.secLeft > 0) {
     if (!player.running) {
       if (player.secLeft === st.timedSec) VoiceCoach.speak('3、2、1，开始保持！');
+      WorkoutMusic.start('strength').then(() => updatePlayerMusicUI('strength'));
       startCountdownInterval();
       document.getElementById('playerPrimaryBtn').textContent = '⏸ 暂停计时';
       document.getElementById('playerClockLabel').textContent = '计时保持中';
@@ -820,11 +1147,11 @@ function completeCurrentStrengthSet() {
     player.currentSet++;
     player.phase = 'rest';
     VoiceCoach.beep(880, 0.2);
-    VoiceCoach.speak(`第 ${finished} 组完成，休息 ${st.restSec} 秒。`);
+    VoiceCoach.speak(`第 ${finished} 组完成，休息 ${st.restSec} 秒，回气音乐开启。`);
     loadPlayerStep(false);
   } else {
     markPlayerStepDone(st);
-    VoiceCoach.beep(1046, 0.35);
+    VoiceCoach.beepFinish();
     VoiceCoach.speak(`${st.title} 全部完成！`);
     advancePlayerStep();
   }
@@ -846,9 +1173,7 @@ function markPlayerStepDone(st) {
 
 function handlePlayerSecondary() {
   const st = player.steps[player.idx];
-  if (st.kind === 'cardio') {
-    markPlayerStepDone(st);
-  }
+  if (st.kind === 'cardio') markPlayerStepDone(st);
   advancePlayerStep();
 }
 
@@ -864,8 +1189,10 @@ function advancePlayerStep() {
   } else if (player.mode === 'kegel') {
     finishKegelSession();
   } else {
-    VoiceCoach.speak('恭喜你！今天的全部训练计划已完成，记得补充蛋白质和温水！');
-    showToast('🎉 今日全部训练已完成并保存！');
+    WorkoutMusic.stop();
+    VoiceCoach.beepFinish();
+    VoiceCoach.speak('恭喜你！本场训练计划全部拿下，记得补充蛋白质和温水！');
+    showToast('🎉 本场训练全部完成并保存！');
     closePlayer();
   }
 }
@@ -907,6 +1234,7 @@ function adjustPlayerWeight(delta) {
 function closePlayer() {
   clearInterval(player.timerId);
   player.running = false;
+  WorkoutMusic.stop();
   VoiceCoach.stop();
   VoiceCoach.releaseWakeLock();
   document.body.style.overflow = '';
@@ -918,7 +1246,6 @@ function closePlayer() {
 // View 4: Progress, Grocery & 7-Day Schedule
 // =========================================================
 function renderProgress() {
-  // Weight SVG
   const pts = Object.keys(state.logs).sort()
     .filter(ds => state.logs[ds].weight !== null && !isNaN(state.logs[ds].weight))
     .map(ds => ({ date: ds, weight: state.logs[ds].weight }));
@@ -940,21 +1267,20 @@ function renderProgress() {
     const xOf = i => pts.length === 1 ? (pL + W - pR) / 2 : pL + (i / (pts.length - 1)) * (W - pL - pR);
     const ty = yOf(targetWeight);
     const poly = pts.map((p, i) => `${xOf(i).toFixed(1)},${yOf(p.weight).toFixed(1)}`).join(' ');
-    const dots = pts.map((p, i) => `<circle cx="${xOf(i).toFixed(1)}" cy="${yOf(p.weight).toFixed(1)}" r="4" fill="var(--accent)" stroke="var(--surface)" stroke-width="2" />
-      ${(i === 0 || i === pts.length - 1 || pts.length <= 7) ? `<text x="${xOf(i).toFixed(1)}" y="${(yOf(p.weight) - 8).toFixed(1)}" text-anchor="middle" font-size="10.5" font-weight="600" fill="var(--ink)">${p.weight}</text>` : ''}`).join('');
+    const dots = pts.map((p, i) => `<circle cx="${xOf(i).toFixed(1)}" cy="${yOf(p.weight).toFixed(1)}" r="4.5" fill="var(--volt)" stroke="var(--surface)" stroke-width="2" />
+      ${(i === 0 || i === pts.length - 1 || pts.length <= 7) ? `<text x="${xOf(i).toFixed(1)}" y="${(yOf(p.weight) - 8).toFixed(1)}" text-anchor="middle" font-size="10.5" font-weight="700" fill="var(--ink)">${p.weight}</text>` : ''}`).join('');
     box.innerHTML = `<svg viewBox="0 0 ${W} ${H}" style="width:100%; height:auto; display:block;">
-      <line x1="${pL}" y1="${ty}" x2="${W - pR}" y2="${ty}" stroke="var(--border-strong)" stroke-dasharray="4,4" stroke-width="1.2" />
-      <text x="${W - pR}" y="${ty - 5}" text-anchor="end" font-size="10" fill="var(--ink-secondary)">目标 ${targetWeight}kg</text>
+      <line x1="${pL}" y1="${ty}" x2="${W - pR}" y2="${ty}" stroke="var(--accent)" stroke-dasharray="4,4" stroke-width="1.2" />
+      <text x="${W - pR}" y="${ty - 5}" text-anchor="end" font-size="10" fill="var(--accent)">目标 ${targetWeight}kg</text>
       <text x="${pL - 6}" y="${pT + 4}" text-anchor="end" font-size="10" fill="var(--ink-muted)">${maxW}</text>
       <text x="${pL - 6}" y="${H - pB + 4}" text-anchor="end" font-size="10" fill="var(--ink-muted)">${minW}</text>
-      ${pts.length > 1 ? `<polyline fill="none" stroke="var(--accent)" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" points="${poly}" />` : ''}
+      ${pts.length > 1 ? `<polyline fill="none" stroke="var(--accent)" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" points="${poly}" />` : ''}
       ${dots}
       <text x="${pL}" y="${H - 5}" font-size="10" fill="var(--ink-muted)">${pts[0].date.slice(5)}</text>
       ${pts.length > 1 ? `<text x="${W - pR}" y="${H - 5}" text-anchor="end" font-size="10" fill="var(--ink-muted)">${pts[pts.length - 1].date.slice(5)}</text>` : ''}
     </svg>`;
   }
 
-  // 28-Day Calendar
   const today = new Date();
   let cHtml = '';
   for (let i = 27; i >= 0; i--) {
@@ -973,7 +1299,6 @@ function renderProgress() {
   }
   document.getElementById('calGrid').innerHTML = cHtml;
 
-  // Milestones
   let msDone = 0;
   document.getElementById('milestoneContainer').innerHTML = MILESTONES.map(m => {
     const ck = !!state.milestones[m.id];
@@ -985,7 +1310,6 @@ function renderProgress() {
   }).join('');
   document.getElementById('msProgressSub').textContent = `${msDone} / ${MILESTONES.length}`;
 
-  // Grocery
   document.getElementById('groceryContainer').innerHTML = GROCERY_LIST.map((g, gi) => {
     const rows = g.items.map((it, ii) => {
       const k = `g_${gi}_${ii}`;
@@ -998,7 +1322,6 @@ function renderProgress() {
     return `<div style="margin-bottom:14px;"><div style="font-size:13px; font-weight:700; color:var(--accent); margin-bottom:6px;">${g.cat}</div><div class="list-group">${rows}</div></div>`;
   }).join('');
 
-  // 7-Day Schedule
   const order = [1, 2, 3, 4, 5, 6, 0];
   document.getElementById('scheduleListContainer').innerHTML = order.map(dow => {
     const p = WEEKLY_WORKOUTS[dow];
@@ -1006,10 +1329,10 @@ function renderProgress() {
       ? p.exercises.map(e => `<div style="margin-top:3px;">• <a href="${biliSearchUrl(EXERCISE_VIDEO_KEYWORDS[e.id] || e.name)}" target="_blank" rel="noopener" style="color:var(--ink);">${e.name} ↗</a> <span style="color:var(--ink-muted);">(${e.sets}${e.defaultW > 0 ? `, ${e.defaultW}kg` : ''})</span></div>`).join('')
       : `<div class="row-meta">适度休息恢复（无力量）</div>`;
     return `<div style="padding:12px 0; border-bottom:1px solid var(--border);">
-      <div style="font-weight:700; font-size:14px;">${p.title}</div>
-      ${p.morningMin ? `<div class="row-meta">早：<a href="${biliSearchUrl(p.morningVideo)}" target="_blank" rel="noopener" style="color:var(--accent); text-decoration:none;">${p.morningTask} ${p.morningMin}分 ↗</a></div>` : ''}
-      <div style="font-size:12.5px; margin:4px 0;">${exLinks}</div>
-      ${p.afternoonMin ? `<div class="row-meta">尾：<a href="${biliSearchUrl(p.afternoonVideo)}" target="_blank" rel="noopener" style="color:var(--accent); text-decoration:none;">${p.afternoonTask} ${p.afternoonMin}分 ↗</a></div>` : ''}
+      <div style="font-weight:800; font-size:14px; color:var(--volt);">${p.title}</div>
+      ${p.morningMin ? `<div class="row-meta" style="color:var(--cyan);">☀️ 上午可选：<a href="${biliSearchUrl(p.morningVideo)}" target="_blank" rel="noopener" style="color:var(--cyan); text-decoration:none;">${p.morningTask} ${p.morningMin}分 ↗</a></div>` : ''}
+      <div style="font-size:12.5px; margin:4px 0;"><strong style="color:var(--accent);">🔥 下午主训：</strong>${exLinks}</div>
+      ${p.afternoonMin ? `<div class="row-meta">收尾：<a href="${biliSearchUrl(p.afternoonVideo)}" target="_blank" rel="noopener" style="color:var(--accent); text-decoration:none;">${p.afternoonTask} ${p.afternoonMin}分 ↗</a></div>` : ''}
     </div>`;
   }).join('');
 }
@@ -1021,28 +1344,129 @@ async function runAICoachReview() {
     const report = buildWeeklyReport(7);
     const reply = await GeminiService.generateCoachReview(report, state.settings);
     out.textContent = reply;
-    showToast('AI 教练复盘完成');
+    showToast(`✓ AI 教练复盘完成 (${GeminiService.lastUsedModel})`);
   } catch (err) {
-    out.textContent = err.message || '复盘失败，请检查 Gemini API Key';
+    out.textContent = err.message || '复盘失败，请检查 Gemini API Key 和网络代理';
   }
 }
 
 // =========================================================
-// View 5: Settings, Google Drive & Gemini
+// View 5: Settings, Diagnostics, OAuth, Music & Theme
 // =========================================================
-function renderSettings() {
+async function renderSettings() {
   document.getElementById('cfgDriveClientId').value = state.settings.googleClientId || '';
   document.getElementById('cfgDriveClientSecret').value = state.settings.googleClientSecret || '';
   document.getElementById('cfgGeminiKey').value = state.settings.geminiApiKey || '';
   document.getElementById('cfgGeminiModel').value = state.settings.geminiModel || 'gemini-4-hydrogen';
   document.getElementById('voiceToggleBtn').textContent = state.voiceEnabled ? '已开启' : '已静音';
-  document.getElementById('themeToggleBtn').textContent = state.theme === 'dark' ? '切换浅色' : '切换深色';
+  document.getElementById('musicToggleSettingsBtn').textContent = WorkoutMusic.enabled ? '音乐已开' : '音乐已关';
+  const volPct = Math.round((state.musicVolume || 0.42) * 100);
+  document.getElementById('cfgMusicVol').value = volPct;
+  document.getElementById('musicVolLabel').textContent = `${volPct}%`;
   document.getElementById('driveStatusLabel').textContent = GoogleDriveSync.isAuthorized() ? '已连接 Google 云盘' : '未连接';
 
   document.getElementById('cfgStartW').value = state.profile.startWeight;
   document.getElementById('cfgTargetW').value = state.profile.targetWeight;
   document.getElementById('cfgCalTarget').value = state.profile.calorieTarget;
   document.getElementById('cfgProTarget').value = state.profile.proteinTarget;
+
+  ['ember', 'volt', 'light'].forEach(t => {
+    const b = document.getElementById(`themeBtn-${t}`);
+    if (b) b.classList.toggle('active', (state.theme || 'ember') === t);
+  });
+
+  await renderMusicSlots();
+}
+
+async function renderMusicSlots() {
+  const container = document.getElementById('musicSlotsContainer');
+  if (!container) return;
+  const phases = [
+    { key: 'warmup', name: '热身阶段 (112 BPM)' },
+    { key: 'strength', name: '力量主训 (126 BPM)' },
+    { key: 'cardio', name: '有氧燃脂 (140 BPM)' },
+    { key: 'rest', name: '组间休息 (88 BPM)' }
+  ];
+  let html = '';
+  for (const ph of phases) {
+    const rec = await MediaStore.get('music_' + ph.key);
+    const statusText = rec ? `已导入：${escAttr(rec.name)}` : '内置动感合成电音';
+    html += `<div class="music-slot-row">
+      <div style="min-width:0; flex:1;">
+        <div style="font-size:13px; font-weight:700;">${ph.name}</div>
+        <div class="row-meta" style="margin:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${statusText}</div>
+      </div>
+      <div style="display:flex; gap:5px; flex-shrink:0;">
+        <button class="btn btn-sm" onclick="previewPhaseMusic('${ph.key}')">▶ 试听</button>
+        <button class="btn btn-sm btn-soft" onclick="triggerCustomAudio('${ph.key}')">导入</button>
+        ${rec ? `<button class="btn btn-sm" onclick="clearCustomAudio('${ph.key}')">删</button>` : ''}
+      </div>
+    </div>`;
+  }
+  container.innerHTML = html;
+}
+
+function previewPhaseMusic(phase) {
+  VoiceCoach.unlock();
+  if (WorkoutMusic.playing && WorkoutMusic.phase === phase) {
+    WorkoutMusic.stop();
+    showToast('已停止试听');
+  } else {
+    WorkoutMusic.enabled = true;
+    state.musicEnabled = true;
+    WorkoutMusic.start(phase);
+    showToast(`正在试听：${MUSIC_PHASES[phase].label}（再点停止）`);
+  }
+}
+
+function triggerCustomAudio(phase) {
+  pendingAudioPhase = phase;
+  document.getElementById('customAudioInput').click();
+}
+
+async function handleCustomAudioSelected(e) {
+  const file = e.target.files?.[0];
+  e.target.value = '';
+  if (!file || !pendingAudioPhase) return;
+  try {
+    await MediaStore.save('music_' + pendingAudioPhase, file, file.name);
+    showToast(`✓ 已导入 ${file.name} 到该运动阶段`);
+    renderMusicSlots();
+  } catch (err) {
+    showToast('导入音频失败：' + (err.message || err));
+  }
+}
+
+async function clearCustomAudio(phase) {
+  await MediaStore.remove('music_' + phase);
+  WorkoutMusic.stop();
+  showToast('已恢复该阶段内置动感电音');
+  renderMusicSlots();
+}
+
+function setMusicVolumeUI(val) {
+  const v = Number(val) / 100;
+  state.musicVolume = v;
+  WorkoutMusic.setVolume(v);
+  document.getElementById('musicVolLabel').textContent = `${val}%`;
+  persist(false);
+}
+
+function toggleWorkoutMusic() {
+  state.musicEnabled = !state.musicEnabled;
+  WorkoutMusic.enabled = state.musicEnabled;
+  persist(false);
+  if (!WorkoutMusic.enabled) {
+    WorkoutMusic.stop();
+  } else if (document.getElementById('playerOverlay').classList.contains('open') && player.mode === 'workout') {
+    const st = player.steps[player.idx];
+    const mPhase = player.phase === 'rest' ? 'rest' : (st.musicPhase || 'strength');
+    WorkoutMusic.start(mPhase);
+  }
+  updatePlayerMusicUI(WorkoutMusic.phase);
+  const sb = document.getElementById('musicToggleSettingsBtn');
+  if (sb) sb.textContent = WorkoutMusic.enabled ? '音乐已开' : '音乐已关';
+  showToast(WorkoutMusic.enabled ? '🎵 已开启运动动感音乐' : '🔇 已关闭背景音乐');
 }
 
 function syncSettingsFromInputs() {
@@ -1070,8 +1494,33 @@ function syncSettingsFromInputs() {
   if (changed) persist(false);
 }
 
+function runNetworkDiagnosticsUI() {
+  setDiagBox('netDiagOutput', '正在检测本机 App 到 Google 三大服务的直连状态（最多 6 秒）...', '');
+  if (isAndroidNative() && typeof window.AndroidBridge.runNetworkDiagnostics === 'function') {
+    window.AndroidBridge.runNetworkDiagnostics();
+  } else {
+    NativeHttp.request('https://generativelanguage.googleapis.com/v1beta/models')
+      .then(r => setDiagBox('netDiagOutput', `✓ Gemini 连通正常 (HTTP ${r.status})`, 'ok'))
+      .catch(e => setDiagBox('netDiagOutput', `✕ 无法连接 Google：${e.message}`, 'err'));
+  }
+}
+
+window.__onNetworkDiagResult = (rep) => {
+  const items = [rep.gemini, rep.oauth, rep.drive].filter(Boolean);
+  const allOk = items.every(x => x.ok);
+  const lines = items.map(x => x.ok
+    ? `✓ ${x.label}：连通正常 (${x.ms}ms, HTTP ${x.status})`
+    : `✕ ${x.label}：失败 (${x.ms}ms)\n  原因：${x.error || '超时'}`
+  );
+  if (!allOk) {
+    lines.push('\n👉 解决方法：打开手机代理软件（Clash / v2rayNG / Shadowrocket 等），开启「全局/TUN 模式」或进入「分应用代理」勾选「重启日志」，再重新测试！');
+  }
+  setDiagBox('netDiagOutput', lines.join('\n'), allOk ? 'ok' : 'err');
+};
+
 async function connectGoogleDrive() {
   syncSettingsFromInputs();
+  setDiagBox('driveDiagOutput', '正在拉起浏览器进行 Google 授权；点击同意后会自动跳回本 App 前台完成连接...', '');
   try {
     await GoogleDriveSync.authorize(state.settings.googleClientId, 'consent', state.settings.googleClientSecret);
     const hhmm = await GoogleDriveSync.syncNow(state, (merged) => {
@@ -1081,15 +1530,31 @@ async function connectGoogleDrive() {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
     });
     document.getElementById('driveLastSyncText').textContent = `最近同步：今天 ${hhmm}（云盘文件：restart-fitness-sync.json）`;
+    setDiagBox('driveDiagOutput', `✓ Google 云盘已授权并同步成功（${hhmm}）`, 'ok');
     renderCurrent();
     showToast('☁️ Google 云盘已连接并完成双向同步！');
   } catch (err) {
-    showToast(err.message || 'Google 云盘连接失败');
+    const msg = err.message || 'Google 云盘连接失败';
+    setDiagBox('driveDiagOutput', `✕ ${msg}`, 'err');
+    showToast(msg);
+  }
+}
+
+function submitManualOAuthUrl() {
+  const inp = document.getElementById('manualOAuthUrlInput');
+  const url = (inp?.value || '').trim();
+  if (!url) { showToast('请先粘贴浏览器回调链接'); return; }
+  if (isAndroidNative() && typeof window.AndroidBridge.completeOAuthFromUrl === 'function') {
+    setDiagBox('driveDiagOutput', '正在解析回调链接并在前台换取令牌...', '');
+    window.AndroidBridge.completeOAuthFromUrl(url);
+  } else {
+    showToast('仅在 Android App 内需要手动回调');
   }
 }
 
 async function manualDriveSync() {
   syncSettingsFromInputs();
+  setDiagBox('driveDiagOutput', '正在与 Google 云盘双向同步...', '');
   try {
     if (!GoogleDriveSync.isAuthorized()) {
       await GoogleDriveSync.authorize(state.settings.googleClientId, 'silent', state.settings.googleClientSecret);
@@ -1101,10 +1566,13 @@ async function manualDriveSync() {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
     });
     document.getElementById('driveLastSyncText').textContent = `最近同步：今天 ${hhmm}`;
+    setDiagBox('driveDiagOutput', `✓ 双向同步成功（${hhmm}）`, 'ok');
     renderCurrent();
     showToast(`☁️ 同步成功 (${hhmm})`);
   } catch (err) {
-    showToast(err.message || '同步失败');
+    const msg = err.message || '同步失败';
+    setDiagBox('driveDiagOutput', `✕ ${msg}`, 'err');
+    showToast(msg);
   }
 }
 
@@ -1119,12 +1587,15 @@ function handleSyncPillClick() {
 
 async function testGeminiConnection() {
   syncSettingsFromInputs();
-  showToast('正在测试 Gemini 4 API...');
+  setDiagBox('geminiDiagOutput', '正在通过原生安全通道测试 Gemini API（若主模型繁忙将自动尝试 5 个免费模型）...', '');
   try {
-    const reply = await GeminiService.testConnection(state.settings);
-    showToast(`✓ 已连通 (${GeminiService.lastUsedModel})：${reply.slice(0, 16)}`);
+    const res = await GeminiService.testConnection(state.settings);
+    setDiagBox('geminiDiagOutput', `✓ 连接成功！\n实际响应模型：${res.model}\n耗时：${res.ms} ms\n模型回复：${res.text.slice(0, 40)}`, 'ok');
+    showToast(`✓ Gemini 已连通 (${res.model})`);
   } catch (err) {
-    showToast(err.message || '连接失败');
+    const msg = err.message || '连接失败';
+    setDiagBox('geminiDiagOutput', `✕ 测试失败：\n${msg}`, 'err');
+    showToast('Gemini 测试失败，请看下方详情');
   }
 }
 
@@ -1254,62 +1725,58 @@ function toggleVoice() {
   VoiceCoach.enabled = state.voiceEnabled;
   persist(false);
   const pb = document.getElementById('playerVoiceBtn');
-  if (pb) pb.textContent = VoiceCoach.enabled ? '🔊 语音开' : '🔇 静音';
+  if (pb) pb.textContent = VoiceCoach.enabled ? '🔊 开' : '🔇 静';
   if (activeView === 'settings') renderSettings();
   showToast(VoiceCoach.enabled ? '已开启语音带练' : '已切换为静音');
 }
 
 function applyTheme() {
-  document.documentElement.setAttribute('data-theme', state.theme || 'light');
+  document.documentElement.setAttribute('data-theme', state.theme || 'ember');
 }
-function toggleTheme() {
-  state.theme = state.theme === 'dark' ? 'light' : 'dark';
+function setTheme(themeName) {
+  state.theme = themeName;
+  state.themeMigratedV13 = true;
   applyTheme();
   persist(false);
   renderSettings();
+  showToast(themeName === 'ember' ? '🔥 已切换：暗夜燃脂橙' : (themeName === 'volt' ? '⚡ 已切换：极客电光黑' : '☀️ 已切换：清冽晨光'));
 }
 
 function buildWeeklyReport(days = 7) {
   const all = Object.keys(state.logs).sort();
-  const dates = all.slice(-days);
-  const { startWeight, targetWeight, heightCm, calorieTarget, proteinTarget } = state.profile;
-  const latest = getLatestWeight();
+  const slice = all.slice(-days);
   const lines = [
-    `# 重启日志 · 近 ${days} 天减脂复盘`,
-    `- 档案：29岁男 ${heightCm}cm ｜ 起始 ${startWeight}kg ｜ 当前 ${latest}kg ｜ 年前目标 ${targetWeight}kg`,
-    `- 目标：${calorieTarget} kcal / 蛋白 ${proteinTarget}g`,
+    `【重启日志 · 近 ${slice.length || 1} 天打卡数据】`,
+    `基本参数：29岁男 / 160cm / 起始 ${state.profile.startWeight}kg → 目标 ${state.profile.targetWeight}kg / 当前最新 ${getLatestWeight()}kg`,
+    `每日目标：${state.profile.calorieTarget} kcal | 蛋白 ${state.profile.proteinTarget}g | 饮水 ${state.profile.waterTargetMl}ml`,
     ''
   ];
-  dates.forEach(ds => {
-    const l = state.logs[ds];
-    const dow = parseLocalDate(ds).getDay();
-    const { kcal, protein } = calcMeals(l);
-    const wp = calcWorkout(l, dow);
-    const mMap = { breakfast: '早', lunch: '午', snack: '加', dinner: '晚' };
-    const mealsStr = ['breakfast', 'lunch', 'snack', 'dinner'].map(k => {
-      const m = l.meals[k];
-      if (!m) return null;
-      if ((m.actual || '').trim()) return `${mMap[k]}:${m.actual.trim()}(${m.actualKcal ?? '-'}kcal/${m.actualProtein ?? '-'}g)`;
-      if (m.done) return `${mMap[k]}:${(RECIPES[k][m.recipeIdx] || RECIPES[k][0]).name}`;
-      return null;
-    }).filter(Boolean).join('；');
-    const lifts = WEEKLY_WORKOUTS[dow].exercises
-      .filter(ex => l.exercises[ex.id]?.done)
-      .map(ex => `${ex.name}${l.exercises[ex.id].weight > 0 ? `(${l.exercises[ex.id].weight}kg)` : ''}`).join('、');
-    lines.push(`- ${ds}（${DOW_NAMES[dow]}）：体重 ${l.weight ?? '未记'}kg${l.waist ? `/腰围${l.waist}cm` : ''} ｜ ${kcal}kcal/${protein}g蛋白 ｜ 饮水${l.waterMl || 0}ml ｜ 运动${wp.pct}% ｜ 凯格尔${l.pelvicFloorSets || 0}组`);
-    if (mealsStr) lines.push(`  饮食：${mealsStr}`);
-    if (lifts) lines.push(`  哑铃：${lifts}`);
-    if (l.notes) lines.push(`  备注：${l.notes}`);
-  });
+  if (!slice.length) {
+    lines.push('暂无历史记录。');
+  } else {
+    slice.forEach(ds => {
+      const l = state.logs[ds];
+      const dow = parseLocalDate(ds).getDay();
+      const plan = WEEKLY_WORKOUTS[dow];
+      const mt = calcMeals(l);
+      const wp = calcWorkout(l, dow);
+      const exs = plan.exercises.map(e => {
+        const obj = l.exercises?.[e.id];
+        return obj?.done ? `${e.name}(${obj.weight > 0 ? obj.weight + 'kg' : '徒手'})` : null;
+      }).filter(Boolean).join('、') || '无';
+      const skipTag = [l.morningSkipped ? '跳过上午' : '', l.afternoonSkipped ? '跳过下午' : ''].filter(Boolean).join('/');
+      lines.push(`- ${ds} (${DOW_NAMES[dow]}·${plan.short}${skipTag ? '·' + skipTag : ''}) | 体重:${l.weight ?? '未测'}kg | 热量:${mt.kcal}kcal 蛋白:${mt.protein}g | 饮水:${l.waterMl}ml | 训练:${wp.pct}% [${exs}] | 盆底肌:${l.pelvicFloorSets || 0}组 | 体感:${l.bodyStatus}${l.notes ? ' | 备注:' + l.notes : ''}`);
+    });
+  }
   return lines.join('\n');
 }
 
 function copyWeeklyReport() {
   const txt = buildWeeklyReport(7);
   if (isAndroidNative()) {
-    try { window.AndroidBridge.shareText('重启日志 · 近 7 天减脂复盘', txt); return; } catch (e) {}
+    try { window.AndroidBridge.shareText('重启日志 · 近7天减脂打卡报告', txt); return; } catch (e) {}
   }
-  if (navigator.clipboard && navigator.clipboard.writeText) {
+  if (navigator.clipboard) {
     navigator.clipboard.writeText(txt).then(() => showToast('已复制近 7 天复盘报告'));
   } else {
     showToast('当前环境不支持自动复制，请改用导出 JSON');
@@ -1366,7 +1833,7 @@ function resetAllData() {
 }
 
 // =========================================================
-// Boot & PWA Registration
+// Boot & Android Foreground Callbacks
 // =========================================================
 GoogleDriveSync.statusCallback = (st, text) => {
   const dot = document.getElementById('syncDot');
@@ -1375,7 +1842,7 @@ GoogleDriveSync.statusCallback = (st, text) => {
   if (txt) txt.textContent = text;
 };
 
-// Pre-fill built-in Google OAuth & Gemini credentials from native Android resources if not yet set
+// Pre-fill built-in credentials only if provided at build time, and migrate deprecated model names
 if (isAndroidNative()) {
   try {
     const defId = window.AndroidBridge.getDefaultGoogleClientId();
@@ -1400,32 +1867,55 @@ if (isAndroidNative()) {
 }
 
 VoiceCoach.enabled = state.voiceEnabled !== false;
+WorkoutMusic.enabled = state.musicEnabled !== false;
+WorkoutMusic.setVolume(state.musicVolume || 0.42);
 applyTheme();
 renderCurrent();
 
-// Global fallback handler in case MainActivity resumed after Chrome OAuth
+// Foreground OAuth progress & completion handlers
+window.__onAndroidOAuthProgress = (msg) => {
+  setDiagBox('driveDiagOutput', `⏳ ${msg}`, '');
+  showToast(msg);
+};
+
 window.__onAndroidGoogleAuth = (resp) => {
   try { window.AndroidBridge.clearPendingAuthResult(); } catch (e) {}
+  const resFn = GoogleDriveSync.pendingAuthResolve;
+  const rejFn = GoogleDriveSync.pendingAuthReject;
+  GoogleDriveSync.pendingAuthResolve = null;
+  GoogleDriveSync.pendingAuthReject = null;
+
   if (resp && resp.ok && resp.accessToken) {
     GoogleDriveSync.accessToken = resp.accessToken;
     GoogleDriveSync.tokenExpiry = Date.now() + (Number(resp.expiresIn) || 3500) * 1000;
-    GoogleDriveSync.syncNow(state, (merged) => {
-      const localSettings = state.settings;
-      state = merged;
-      state.settings = localSettings;
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-      renderCurrent();
-    }).then((hhmm) => {
-      const el = document.getElementById('driveLastSyncText');
-      if (el) el.textContent = `最近同步：今天 ${hhmm}（云盘文件：restart-fitness-sync.json）`;
-      showToast('☁️ Google 云盘已授权并完成同步！');
-    }).catch((err) => showToast(err.message || '云盘同步失败'));
-  } else if (resp && resp.error) {
-    showToast(resp.error);
+    if (resFn) {
+      resFn(resp.accessToken);
+    } else {
+      setDiagBox('driveDiagOutput', '已换取令牌，正在同步 Google 云盘...', '');
+      GoogleDriveSync.syncNow(state, (merged) => {
+        const localSettings = state.settings;
+        state = merged;
+        state.settings = localSettings;
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+        renderCurrent();
+      }).then((hhmm) => {
+        const el = document.getElementById('driveLastSyncText');
+        if (el) el.textContent = `最近同步：今天 ${hhmm}（云盘文件：restart-fitness-sync.json）`;
+        setDiagBox('driveDiagOutput', `✓ Google 云盘授权并同步成功（${hhmm}）`, 'ok');
+        showToast('☁️ Google 云盘已授权并完成同步！');
+      }).catch((err) => {
+        setDiagBox('driveDiagOutput', `✕ ${err.message || '云盘同步失败'}`, 'err');
+        showToast(err.message || '云盘同步失败');
+      });
+    }
+  } else {
+    const errMsg = (resp && resp.error) || 'Google 授权失败';
+    setDiagBox('driveDiagOutput', `✕ ${errMsg}`, 'err');
+    if (rejFn) rejFn(new Error(errMsg));
+    else showToast(errMsg);
   }
 };
 
-// Handle Android hardware Back button cleanly
 window.__handleAndroidBack = () => {
   if (document.getElementById('playerOverlay').classList.contains('open')) {
     closePlayer();
@@ -1438,7 +1928,7 @@ window.__handleAndroidBack = () => {
   return false;
 };
 
-// Auto-restore saved access token OR silent-refresh Google Drive on native Android startup
+// Auto-restore saved access token OR silent-refresh Google Drive on startup
 if (isAndroidNative() && state.settings.googleClientId) {
   let restored = false;
   try {
@@ -1473,7 +1963,6 @@ if (isAndroidNative() && state.settings.googleClientId) {
   }
 }
 
-// Re-sync countdown timers & Google Drive cleanly when returning to the app on mobile
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') {
     if (player.running) tickPlayerCountdown();

@@ -1,13 +1,13 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="ember">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="theme-color" content="#1B6B50" />
+  <meta name="theme-color" content="#0A0D12" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
-  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="重启日志" />
-  <title>重启日志 · 减脂运动与AI语音带练</title>
+  <title>重启日志 · 燃脂带练与AI营养</title>
   <link rel="icon" href="./icon.svg" type="image/svg+xml" />
   <link rel="stylesheet" href="./styles.css" />
 </head>
@@ -44,9 +44,10 @@
             </div>
             <div style="text-align:right;">
               <div class="hero-kicker" id="heroCnyCountdown">距春节 -- 天</div>
-              <div style="font-size:12.5px; font-weight:700; margin-top:4px;" id="heroTargetDelta">目标 75.0 kg</div>
+              <div style="font-size:13px; font-weight:800; margin-top:4px;" id="heroTargetDelta">目标 75.0 kg</div>
             </div>
           </div>
+          <div class="hero-quote" id="heroMotivationQuote">🔥 趁午后暖和干完这一练，每组都在离 75kg 更近一步！</div>
           <div class="hero-metrics">
             <div>
               <div class="hm-label">热量摄入</div>
@@ -61,9 +62,14 @@
               <div class="hm-val" id="heroWoVal">0%</div>
             </div>
           </div>
-          <button class="hero-cta-btn" id="heroStartBtn" onclick="startGuidedWorkout()">
-            ▶ 开始今天运动（语音＋倒计时带练）
-          </button>
+          <div class="hero-btn-row">
+            <button class="hero-cta-btn" id="heroStartAfternoonBtn" onclick="startGuidedWorkout('afternoon')">
+              🔥 下午主训（音乐＋语音）
+            </button>
+            <button class="hero-cta-sub" id="heroStartMorningBtn" onclick="startGuidedWorkout('morning')">
+              ☀️ 上午有氧
+            </button>
+          </div>
         </div>
 
         <!-- Morning Body & Water -->
@@ -106,7 +112,7 @@
           <div style="margin-top:14px; padding-top:12px; border-top:1px solid var(--border);">
             <div style="display:flex; justify-content:space-between; font-size:13px; margin-bottom:6px;">
               <span>今日饮水</span>
-              <strong id="waterLabel">0 / 2750 ml</strong>
+              <strong id="waterLabel" style="color:var(--cyan);">0 / 2750 ml</strong>
             </div>
             <div class="bar-track" style="margin-bottom:10px;"><div class="bar-fill" id="waterBar" style="width:0%"></div></div>
             <div style="display:flex; gap:8px;">
@@ -163,23 +169,14 @@
         </div>
       </section>
 
-      <!-- ==================== VIEW 3: WORKOUT ==================== -->
+      <!-- ==================== VIEW 3: WORKOUT (EXPLICIT AM / PM SPLIT) ==================== -->
       <section id="view-workout" class="view">
         <div class="card" style="background:var(--accent-tint); border-color:var(--accent-border);">
           <div class="card-title" id="woViewTitle" style="color:var(--accent);">周一 · 上肢推</div>
-          <div class="row-meta" id="woViewDesc" style="margin-top:4px;">进阶 5 练 2 休 · 每次均含护腰力量＋室内无跳跃有氧</div>
-          <div style="display:flex; gap:8px; margin-top:12px;">
-            <button class="btn btn-primary" style="flex:1;" onclick="startGuidedWorkout()">▶ 开始今天运动（语音带练）</button>
-          </div>
+          <div class="row-meta" id="woViewDesc" style="margin-top:4px;">已拆分为「上午场（可选跳过）」与「下午场（核心主训）」，趁午后暖和练、避开冷夜！</div>
         </div>
 
-        <div class="card">
-          <div class="card-head">
-            <span class="card-title">今日完整动作清单</span>
-            <span class="card-sub">可手动打勾或进带练模式</span>
-          </div>
-          <div id="workoutChecklistArea"></div>
-        </div>
+        <div id="workoutSessionsArea"></div>
 
         <!-- Guided Kegel Card -->
         <div class="card">
@@ -196,7 +193,7 @@
             </select>
           </div>
           <div style="display:flex; gap:8px; margin-top:4px;">
-            <button class="btn btn-soft" style="flex:1;" onclick="startKegelPlayer()">🔊 开启凯格尔语音节拍跟练</button>
+            <button class="btn btn-volt" style="flex:1;" onclick="startKegelPlayer()">🔊 开启凯格尔语音节拍跟练</button>
             <a class="btn btn-sm" href="https://search.bilibili.com/all?keyword=%E7%94%B7%E6%80%A7%E5%87%AF%E6%A0%BC%E5%B0%94%E8%BF%90%E5%8A%A8%20%E7%9B%86%E5%BA%95%E8%82%8C%20%E6%95%99%E5%AD%A6" target="_blank" rel="noopener" style="text-decoration:none;">B站教学 ↗</a>
           </div>
           <div class="row-meta" style="margin-top:8px;">慢速 8 次（收3秒/松6秒）＋ 快速 5 次（收1秒/松3秒）。保持自然呼吸，不憋气、不夹臀。</div>
@@ -259,7 +256,7 @@
           <div class="card">
             <div class="card-head">
               <span class="card-title">进阶 5 练 2 休全周总表</span>
-              <span class="card-sub">点击动作直达 B 站视频</span>
+              <span class="card-sub">区分上午 / 下午场</span>
             </div>
             <div id="scheduleListContainer"></div>
           </div>
@@ -268,6 +265,16 @@
 
       <!-- ==================== VIEW 5: SETTINGS & SYNC ==================== -->
       <section id="view-settings" class="view">
+        <!-- One-Tap Network Diagnostics -->
+        <div class="card" style="border-color:var(--accent-border);">
+          <div class="card-head">
+            <span class="card-title">🛠️ 一键网络与代理诊断</span>
+            <button class="btn btn-sm btn-volt" onclick="runNetworkDiagnosticsUI()">立即检测</button>
+          </div>
+          <div class="row-meta">如果 Gemini 或 Google 云盘连不上，先点右上角检测：国内手机使用 Clash / v2rayNG 等分应用代理时，必须把「重启日志」加入代理名单（或开启全局/TUN 模式）。</div>
+          <div id="netDiagOutput" class="diag-box" style="display:none;"></div>
+        </div>
+
         <!-- Google Drive Cloud Sync -->
         <div class="card">
           <div class="card-head">
@@ -275,14 +282,14 @@
             <span class="card-sub" id="driveStatusLabel">未连接</span>
           </div>
           <div class="row-meta" style="margin-bottom:10px;">
-            手机和电脑填入同一个 Google OAuth Client ID 并授权后，所有打卡数据自动同步到你的 Google 云盘 <code>restart-fitness-sync.json</code>（无需自建服务器）。
+            授权返回 App 后会在前台完成令牌交换（不再在浏览器转圈）。数据同步到你的云盘 <code>restart-fitness-sync.json</code>。
           </div>
           <div class="field" style="margin-bottom:10px;">
-            <label>Google OAuth Client ID（选“桌面应用”类型，免 SHA-1）</label>
+            <label>Google OAuth Client ID（桌面应用类型）</label>
             <input type="text" id="cfgDriveClientId" placeholder="xxxx.apps.googleusercontent.com" oninput="saveSettingQuiet('googleClientId', this.value.trim())" onchange="saveSetting('googleClientId', this.value.trim())" />
           </div>
           <div class="field" style="margin-bottom:10px;">
-            <label>Google OAuth Client Secret（创建桌面应用客户端时一起给出）</label>
+            <label>Google OAuth Client Secret</label>
             <input type="password" id="cfgDriveClientSecret" placeholder="GOCSPX-..." oninput="saveSettingQuiet('googleClientSecret', this.value.trim())" onchange="saveSetting('googleClientSecret', this.value.trim())" />
           </div>
           <div style="display:flex; gap:8px; flex-wrap:wrap;">
@@ -290,6 +297,18 @@
             <button class="btn" onclick="manualDriveSync()">立即双向同步</button>
           </div>
           <div class="row-meta" id="driveLastSyncText" style="margin-top:8px;">尚未同步</div>
+          <div id="driveDiagOutput" class="diag-box" style="display:none;"></div>
+
+          <details class="clean-details" style="margin-top:10px;">
+            <summary>▸ 备用通道：浏览器未自动跳回？点此手动粘贴回调链接</summary>
+            <div class="detail-panel" style="margin-top:6px;">
+              <div style="margin-bottom:6px;">如果手机浏览器卡在 <code>http://127.0.0.1:18421/oauth/callback?code=...</code>，直接复制浏览器地址栏完整链接粘到下面：</div>
+              <div style="display:flex; gap:6px;">
+                <input type="text" id="manualOAuthUrlInput" placeholder="粘贴含 code= 的完整链接" style="flex:1;" />
+                <button class="btn btn-sm btn-primary" onclick="submitManualOAuthUrl()">完成授权</button>
+              </div>
+            </div>
+          </details>
         </div>
 
         <!-- Google Gemini API -->
@@ -302,32 +321,52 @@
             <input type="password" id="cfgGeminiKey" placeholder="AQ.... 或 AIzaSy..." oninput="saveSettingQuiet('geminiApiKey', this.value.trim())" onchange="saveSetting('geminiApiKey', this.value.trim())" />
           </div>
           <div class="field" style="margin-bottom:10px;">
-            <label>模型选择（默认免费直连 Gemini 4 Hydrogen，限流时自动兜底 Helium）</label>
+            <label>主模型选择（遇繁忙 503/429 自动顺延切换全部免费模型）</label>
             <select id="cfgGeminiModel" onchange="saveSetting('geminiModel', this.value)">
-              <option value="gemini-4-hydrogen">Gemini 4 Hydrogen（默认推荐 · 免费直连实测可用）</option>
-              <option value="gemini-helium">Gemini Helium（免费高速备用）</option>
-              <option value="gemini-3.5-flash-lite">Gemini 3.5 Flash-Lite（免费轻量备用）</option>
-              <option value="gemini-4-neon">Gemini 4 Neon（需付费账单）</option>
+              <option value="gemini-4-hydrogen">Gemini 4 Hydrogen（默认推荐 · 免费）</option>
+              <option value="gemini-helium">Gemini Helium（免费高速）</option>
+              <option value="gemini-3.5-flash-lite">Gemini 3.5 Flash-Lite（免费轻量）</option>
+              <option value="gemini-3-flash-preview">Gemini 3 Flash Preview（免费稳定）</option>
+              <option value="gemini-3.1-flash-lite">Gemini 3.1 Flash-Lite（免费备用）</option>
             </select>
           </div>
-          <button class="btn btn-soft btn-block" onclick="testGeminiConnection()">测试 Gemini API 连通性</button>
+          <button class="btn btn-volt btn-block" onclick="testGeminiConnection()">测试 Gemini API 连通性</button>
+          <div id="geminiDiagOutput" class="diag-box" style="display:none;"></div>
         </div>
 
-        <!-- Voice & Theme -->
+        <!-- Dynamic Workout Music & Voice -->
         <div class="card">
           <div class="card-head">
-            <span class="card-title">语音带练与外观</span>
+            <span class="card-title">🎵 动感运动音乐与语音带练</span>
+            <button class="btn btn-sm" id="musicToggleSettingsBtn" onclick="toggleWorkoutMusic()">音乐已开</button>
           </div>
-          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
-            <span>语音教练播报（中文）</span>
+          <div class="row-meta" style="margin-bottom:10px;">
+            倒计时开始自动播放分阶段动感节拍（语音播报与 5-4-3-2-1 倒数时自动闪避音量）。你也可以把 YouTube / 网易云下载到本地的 MP3/M4A 歌曲导入对应阶段，离线循环播放！
+          </div>
+          <div class="field" style="margin-bottom:10px;">
+            <label>背景音乐音量：<span id="musicVolLabel">42%</span></label>
+            <input type="range" id="cfgMusicVol" min="10" max="100" step="2" value="42" oninput="setMusicVolumeUI(this.value)" />
+          </div>
+          <div id="musicSlotsContainer"></div>
+
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-top:12px; padding-top:12px; border-top:1px solid var(--border);">
+            <span>中文语音教练播报</span>
             <div style="display:flex; gap:8px;">
-              <button class="btn btn-sm" onclick="VoiceCoach.speak('你好，准备开始今天的进阶训练，3、2、1，开始！')">试听语音</button>
+              <button class="btn btn-sm" onclick="VoiceCoach.speak('最后5秒，5、4、3、2、1，完成！漂亮！')">试听倒数</button>
               <button class="btn btn-sm" id="voiceToggleBtn" onclick="toggleVoice()">已开启</button>
             </div>
           </div>
-          <div style="display:flex; justify-content:space-between; align-items:center;">
-            <span>深色护眼模式</span>
-            <button class="btn btn-sm" id="themeToggleBtn" onclick="toggleTheme()">切换深色</button>
+        </div>
+
+        <!-- Theme Selector -->
+        <div class="card">
+          <div class="card-head">
+            <span class="card-title">🎨 界面激励配色主题</span>
+          </div>
+          <div class="seg-tabs" style="margin-bottom:0;">
+            <button class="seg-btn" id="themeBtn-ember" onclick="setTheme('ember')">🔥 暗夜燃脂橙</button>
+            <button class="seg-btn" id="themeBtn-volt" onclick="setTheme('volt')">⚡ 极客电光黑</button>
+            <button class="seg-btn" id="themeBtn-light" onclick="setTheme('light')">☀️ 清冽晨光</button>
           </div>
         </div>
 
@@ -381,25 +420,36 @@
         <span>进度</span>
       </button>
       <button class="nav-tab" data-view="settings" onclick="switchView('settings')">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l-.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
         <span>设置</span>
       </button>
     </nav>
   </div>
 
-  <!-- FULL-SCREEN GUIDED WORKOUT / KEGEL VOICE PLAYER -->
+  <!-- FULL-SCREEN GUIDED WORKOUT / KEGEL VOICE + MUSIC PLAYER -->
   <div class="player-overlay" id="playerOverlay">
     <div class="player-top">
       <button class="btn btn-sm" onclick="closePlayer()">✕ 退出</button>
-      <span id="playerHeaderProgress" style="font-size:13px; font-weight:700;">步骤 1 / 6</span>
-      <button class="btn btn-sm" id="playerVoiceBtn" onclick="toggleVoice()">🔊 语音开</button>
+      <span id="playerHeaderProgress" style="font-size:12.5px; font-weight:800;">步骤 1 / 6</span>
+      <div style="display:flex; gap:5px;">
+        <button class="btn btn-sm" id="playerMusicBtn" onclick="toggleWorkoutMusic()">🎵 开</button>
+        <button class="btn btn-sm" id="playerVoiceBtn" onclick="toggleVoice()">🔊 开</button>
+      </div>
     </div>
     <div class="player-body">
+      <div class="player-music-bar">
+        <span id="playerMusicPhaseLabel">🎵 力量重拍 · 126 BPM</span>
+        <span id="playerCountdownHint" style="font-size:11px; color:var(--ink-secondary);">结束前 10秒/5-1秒语音倒数</span>
+      </div>
+
       <div>
-        <div class="player-step-meta" id="playerKicker">力量训练 · 第 1 / 4 组</div>
+        <div class="player-step-meta" id="playerKicker">下午场 · 力量训练 · 第 1 / 4 组</div>
         <div class="player-ex-title" id="playerTitle">哑铃地板卧推</div>
         <div class="player-ex-sub" id="playerSubtitle">目标：4组 × 10–12次</div>
       </div>
+
+      <!-- Inline Embedded Form Animation / Local Reference Video -->
+      <div class="visual-stage" id="playerVisualBox"></div>
 
       <div class="player-timer-ring" id="playerRing">
         <div class="player-clock" id="playerClock">00:00</div>
@@ -407,34 +457,38 @@
       </div>
 
       <div id="playerWeightBox" style="display:none; text-align:center;">
-        <div style="font-size:12px; color:var(--ink-secondary);">单只哑铃重量</div>
+        <div style="font-size:12px; color:var(--ink-secondary); font-weight:600;">单只哑铃重量</div>
         <div class="stepper-row">
           <button class="stepper-btn" onclick="adjustPlayerWeight(-0.5)">−</button>
-          <strong id="playerWeightVal" style="font-size:22px; min-width:86px;">6.0 kg</strong>
+          <strong id="playerWeightVal" style="font-size:22px; min-width:86px; color:var(--volt);">6.0 kg</strong>
           <button class="stepper-btn" onclick="adjustPlayerWeight(0.5)">+</button>
         </div>
       </div>
 
       <div class="player-tip-box">
         <div id="playerTipText">动作要点将显示在这里。</div>
-        <div id="playerVideoRow" style="margin-top:8px;"></div>
+        <div id="playerVideoRow" style="margin-top:8px; display:flex; gap:10px; flex-wrap:wrap; align-items:center;"></div>
       </div>
     </div>
     <div class="player-footer">
       <button class="btn btn-primary btn-block" id="playerPrimaryBtn" onclick="handlePlayerPrimary()">完成本组，进入 60 秒休息</button>
       <div style="display:flex; gap:8px;">
         <button class="btn" style="flex:1;" onclick="playerPrevStep()">上一步</button>
-        <button class="btn" style="flex:1;" id="playerSecondaryBtn" onclick="handlePlayerSecondary()">跳过休息 / 下一步</button>
+        <button class="btn" style="flex:1;" id="playerSecondaryBtn" onclick="handlePlayerSecondary()">跳过 / 下一步</button>
       </div>
     </div>
   </div>
 
-  <!-- Hidden file input for meal photo AI recognition (allows both camera & photo album on mobile) -->
+  <!-- Hidden file pickers -->
   <input type="file" id="mealPhotoInput" accept="image/*" style="display:none" onchange="handleMealPhotoSelected(event)" />
+  <input type="file" id="customAudioInput" accept="audio/*" style="display:none" onchange="handleCustomAudioSelected(event)" />
+  <input type="file" id="customVideoInput" accept="video/*" style="display:none" onchange="handleCustomVideoSelected(event)" />
 
   <div class="toast" id="toast">已保存</div>
 
   <script src="./data.js"></script>
+  <script src="./audio.js"></script>
+  <script src="./visuals.js"></script>
   <script src="./services.js"></script>
   <script src="./app.js"></script>
 </body>
