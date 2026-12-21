@@ -38,6 +38,9 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
     private static final int REQ_SAVE_BACKUP = 1002;
     private static final String PREFS_NAME = "restart_fitness_native_prefs";
     private static final String KEY_REFRESH_TOKEN = "google_refresh_token";
+    private static final String KEY_ACCESS_TOKEN = "google_access_token";
+    private static final String KEY_ACCESS_EXPIRY = "google_access_expiry";
+    private static final String KEY_PENDING_AUTH_RESULT = "pending_auth_result_json";
     private static final String GOOGLE_DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.file";
 
     private WebView webView;
@@ -61,7 +64,7 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
 
         tts = new TextToSpeech(this, this);
 
-        localServer = new LocalAppServer(getAssets(), this::handleOAuthCallback);
+        localServer = new LocalAppServer(getAssets(), this::handleOAuthCallbackSync);
         int port;
         try {
             port = localServer.start();
@@ -127,6 +130,19 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
         });
 
         webView.loadUrl("http://127.0.0.1:" + port + "/index.html");
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        flushPendingAuthToWebView();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        flushPendingAuthToWebView();
     }
 
     @Override
@@ -205,61 +221,71 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
         });
     }
 
-    private void bringToFront() {
-        runOnUiThread(() -> {
-            Intent intent = new Intent(this, MainActivity.class);
-            intent.addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-            startActivity(intent);
-        });
+    private void flushPendingAuthToWebView() {
+        SharedPreferences sp = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        String pendingJson = sp.getString(KEY_PENDING_AUTH_RESULT, "");
+        if (pendingJson != null && !pendingJson.isEmpty()) {
+            sp.edit().remove(KEY_PENDING_AUTH_RESULT).apply();
+            String quoted = JSONObject.quote(pendingJson);
+            evalJs("window.__onAndroidGoogleAuth && window.__onAndroidGoogleAuth(JSON.parse(" + quoted + "))");
+        }
     }
 
-    private void handleOAuthCallback(String code, String state, String error) {
-        bringToFront();
+    /**
+     * Runs synchronously on LocalAppServer's worker thread so Chrome displays
+     * the real token-exchange result AND persists tokens before redirecting back.
+     */
+    private LocalAppServer.OAuthOutcome handleOAuthCallbackSync(String code, String state, String error) {
         if (error != null || code == null) {
-            deliverAuthResult(false, null, 0, "Google 授权未完成：" + (error != null ? error : "缺少授权码"));
-            return;
+            String errMsg = "Google 授权未完成：" + (error != null ? error : "缺少授权码");
+            saveAndDeliverAuthResult(false, null, 0, errMsg);
+            return new LocalAppServer.OAuthOutcome(false, errMsg);
         }
         if (pendingOAuthState == null || !pendingOAuthState.equals(state)) {
-            deliverAuthResult(false, null, 0, "OAuth 状态校验失败，请重试");
-            return;
+            String errMsg = "OAuth 状态已失效（可能 App 刚重启），请返回 App 重新点一次授权。";
+            saveAndDeliverAuthResult(false, null, 0, errMsg);
+            return new LocalAppServer.OAuthOutcome(false, errMsg);
         }
         String verifier = pendingCodeVerifier;
         String clientId = pendingClientId;
         String clientSecret = pendingClientSecret;
         String redirectUri = "http://127.0.0.1:" + localServer.getPort() + "/oauth/callback";
 
-        ioExecutor.submit(() -> {
-            try {
-                StringBuilder form = new StringBuilder();
-                form.append("code=").append(URLEncoder.encode(code, "UTF-8"));
-                form.append("&client_id=").append(URLEncoder.encode(clientId, "UTF-8"));
-                if (clientSecret != null && !clientSecret.isEmpty()) {
-                    form.append("&client_secret=").append(URLEncoder.encode(clientSecret, "UTF-8"));
-                }
-                form.append("&redirect_uri=").append(URLEncoder.encode(redirectUri, "UTF-8"));
-                form.append("&grant_type=authorization_code");
-                form.append("&code_verifier=").append(URLEncoder.encode(verifier, "UTF-8"));
-
-                JSONObject resp = postTokenEndpoint(form.toString());
-                if (resp.has("access_token")) {
-                    String accessToken = resp.getString("access_token");
-                    int expiresIn = resp.optInt("expires_in", 3500);
-                    String refreshToken = resp.optString("refresh_token", "");
-                    if (!refreshToken.isEmpty()) {
-                        getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-                                .edit()
-                                .putString(KEY_REFRESH_TOKEN, refreshToken)
-                                .apply();
-                    }
-                    deliverAuthResult(true, accessToken, expiresIn, null);
-                } else {
-                    String msg = resp.optString("error_description", resp.optString("error", "令牌交换失败"));
-                    deliverAuthResult(false, null, 0, msg);
-                }
-            } catch (Exception e) {
-                deliverAuthResult(false, null, 0, "网络请求失败：" + e.getMessage());
+        try {
+            StringBuilder form = new StringBuilder();
+            form.append("code=").append(URLEncoder.encode(code, "UTF-8"));
+            form.append("&client_id=").append(URLEncoder.encode(clientId, "UTF-8"));
+            if (clientSecret != null && !clientSecret.isEmpty()) {
+                form.append("&client_secret=").append(URLEncoder.encode(clientSecret, "UTF-8"));
             }
-        });
+            form.append("&redirect_uri=").append(URLEncoder.encode(redirectUri, "UTF-8"));
+            form.append("&grant_type=authorization_code");
+            form.append("&code_verifier=").append(URLEncoder.encode(verifier, "UTF-8"));
+
+            JSONObject resp = postTokenEndpoint(form.toString());
+            if (resp.has("access_token")) {
+                String accessToken = resp.getString("access_token");
+                int expiresIn = resp.optInt("expires_in", 3500);
+                String refreshToken = resp.optString("refresh_token", "");
+                SharedPreferences.Editor ed = getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit();
+                ed.putString(KEY_ACCESS_TOKEN, accessToken);
+                ed.putLong(KEY_ACCESS_EXPIRY, System.currentTimeMillis() + expiresIn * 1000L);
+                if (!refreshToken.isEmpty()) {
+                    ed.putString(KEY_REFRESH_TOKEN, refreshToken);
+                }
+                ed.apply();
+                saveAndDeliverAuthResult(true, accessToken, expiresIn, null);
+                return new LocalAppServer.OAuthOutcome(true, "登录凭证已安全保存到本机，正在返回「重启日志」自动同步云盘数据。");
+            } else {
+                String msg = resp.optString("error_description", resp.optString("error", "令牌交换失败"));
+                saveAndDeliverAuthResult(false, null, 0, msg);
+                return new LocalAppServer.OAuthOutcome(false, "令牌交换失败：" + msg);
+            }
+        } catch (Exception e) {
+            String msg = "连接 Google 服务器失败（请检查代理是否覆盖本机 App）：" + e.getMessage();
+            saveAndDeliverAuthResult(false, null, 0, msg);
+            return new LocalAppServer.OAuthOutcome(false, msg);
+        }
     }
 
     private JSONObject postTokenEndpoint(String formBody) throws Exception {
@@ -282,15 +308,21 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
         return new JSONObject(sb.toString());
     }
 
-    private void deliverAuthResult(boolean ok, String accessToken, int expiresIn, String error) {
+    private void saveAndDeliverAuthResult(boolean ok, String accessToken, int expiresIn, String error) {
         try {
             JSONObject obj = new JSONObject();
             obj.put("ok", ok);
             if (accessToken != null) obj.put("accessToken", accessToken);
             obj.put("expiresIn", expiresIn);
             if (error != null) obj.put("error", error);
-            String json = JSONObject.quote(obj.toString());
-            evalJs("window.__onAndroidGoogleAuth && window.__onAndroidGoogleAuth(JSON.parse(" + json + "))");
+            String raw = obj.toString();
+            // Always persist pending result so even if WebView is paused in background, onResume delivers it!
+            getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+                    .edit()
+                    .putString(KEY_PENDING_AUTH_RESULT, raw)
+                    .apply();
+            String quoted = JSONObject.quote(raw);
+            evalJs("window.__onAndroidGoogleAuth && window.__onAndroidGoogleAuth(JSON.parse(" + quoted + "))");
         } catch (Exception ignored) {
         }
     }
@@ -311,6 +343,38 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
         @JavascriptInterface
         public boolean isAndroidApp() {
             return true;
+        }
+
+        @JavascriptInterface
+        public String getDefaultGoogleClientId() {
+            return getString(R.string.default_google_client_id);
+        }
+
+        @JavascriptInterface
+        public String getDefaultGoogleClientSecret() {
+            return getString(R.string.default_google_client_secret);
+        }
+
+        @JavascriptInterface
+        public String getSavedAccessTokenJson() {
+            SharedPreferences sp = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+            String token = sp.getString(KEY_ACCESS_TOKEN, "");
+            long expiry = sp.getLong(KEY_ACCESS_EXPIRY, 0L);
+            if (token != null && !token.isEmpty() && System.currentTimeMillis() < expiry - 60000L) {
+                try {
+                    JSONObject obj = new JSONObject();
+                    obj.put("accessToken", token);
+                    obj.put("expiresIn", (int) ((expiry - System.currentTimeMillis()) / 1000L));
+                    return obj.toString();
+                } catch (Exception ignored) {
+                }
+            }
+            return "";
+        }
+
+        @JavascriptInterface
+        public void clearPendingAuthResult() {
+            getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit().remove(KEY_PENDING_AUTH_RESULT).apply();
         }
 
         @JavascriptInterface
@@ -370,7 +434,12 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
 
         @JavascriptInterface
         public void clearGoogleAuth() {
-            getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit().remove(KEY_REFRESH_TOKEN).apply();
+            getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+                    .remove(KEY_REFRESH_TOKEN)
+                    .remove(KEY_ACCESS_TOKEN)
+                    .remove(KEY_ACCESS_EXPIRY)
+                    .remove(KEY_PENDING_AUTH_RESULT)
+                    .apply();
         }
 
         @JavascriptInterface
@@ -399,7 +468,7 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
                     startActivity(browserIntent);
                 });
             } catch (Exception e) {
-                deliverAuthResult(false, null, 0, "启动浏览器授权失败：" + e.getMessage());
+                saveAndDeliverAuthResult(false, null, 0, "启动浏览器授权失败：" + e.getMessage());
             }
         }
 
@@ -407,7 +476,7 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
         public void refreshGoogleDriveToken(String clientId, String clientSecret) {
             String rt = getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getString(KEY_REFRESH_TOKEN, "");
             if (rt == null || rt.isEmpty()) {
-                deliverAuthResult(false, null, 0, "尚未保存登录凭证，请重新授权");
+                saveAndDeliverAuthResult(false, null, 0, "尚未保存登录凭证，请重新授权");
                 return;
             }
             ioExecutor.submit(() -> {
@@ -422,13 +491,19 @@ public class MainActivity extends Activity implements TextToSpeech.OnInitListene
 
                     JSONObject resp = postTokenEndpoint(form.toString());
                     if (resp.has("access_token")) {
-                        deliverAuthResult(true, resp.getString("access_token"), resp.optInt("expires_in", 3500), null);
+                        String at = resp.getString("access_token");
+                        int exp = resp.optInt("expires_in", 3500);
+                        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+                                .putString(KEY_ACCESS_TOKEN, at)
+                                .putLong(KEY_ACCESS_EXPIRY, System.currentTimeMillis() + exp * 1000L)
+                                .apply();
+                        saveAndDeliverAuthResult(true, at, exp, null);
                     } else {
                         String msg = resp.optString("error_description", resp.optString("error", "静默刷新失败，请重新授权"));
-                        deliverAuthResult(false, null, 0, msg);
+                        saveAndDeliverAuthResult(false, null, 0, msg);
                     }
                 } catch (Exception e) {
-                    deliverAuthResult(false, null, 0, "刷新令牌网络失败：" + e.getMessage());
+                    saveAndDeliverAuthResult(false, null, 0, "刷新令牌网络失败：" + e.getMessage());
                 }
             });
         }

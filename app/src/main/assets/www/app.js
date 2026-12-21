@@ -1342,9 +1342,44 @@ GoogleDriveSync.statusCallback = (st, text) => {
   if (txt) txt.textContent = text;
 };
 
+// Pre-fill built-in Google OAuth credentials from native Android resources if not yet set
+if (isAndroidNative()) {
+  try {
+    const defId = window.AndroidBridge.getDefaultGoogleClientId();
+    const defSecret = window.AndroidBridge.getDefaultGoogleClientSecret();
+    if (!state.settings.googleClientId && defId) {
+      state.settings.googleClientId = defId;
+      state.settings.googleClientSecret = defSecret || '';
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    }
+  } catch (e) {}
+}
+
 VoiceCoach.enabled = state.voiceEnabled !== false;
 applyTheme();
 renderCurrent();
+
+// Global fallback handler in case MainActivity resumed after Chrome OAuth
+window.__onAndroidGoogleAuth = (resp) => {
+  try { window.AndroidBridge.clearPendingAuthResult(); } catch (e) {}
+  if (resp && resp.ok && resp.accessToken) {
+    GoogleDriveSync.accessToken = resp.accessToken;
+    GoogleDriveSync.tokenExpiry = Date.now() + (Number(resp.expiresIn) || 3500) * 1000;
+    GoogleDriveSync.syncNow(state, (merged) => {
+      const localSettings = state.settings;
+      state = merged;
+      state.settings = localSettings;
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      renderCurrent();
+    }).then((hhmm) => {
+      const el = document.getElementById('driveLastSyncText');
+      if (el) el.textContent = `最近同步：今天 ${hhmm}（云盘文件：restart-fitness-sync.json）`;
+      showToast('☁️ Google 云盘已授权并完成同步！');
+    }).catch((err) => showToast(err.message || '云盘同步失败'));
+  } else if (resp && resp.error) {
+    showToast(resp.error);
+  }
+};
 
 // Handle Android hardware Back button cleanly
 window.__handleAndroidBack = () => {
@@ -1359,17 +1394,39 @@ window.__handleAndroidBack = () => {
   return false;
 };
 
-// Auto silent-reconnect Google Drive on native Android startup if refresh token exists
-if (isAndroidNative() && state.settings.googleClientId && window.AndroidBridge.hasSavedGoogleRefreshToken()) {
-  GoogleDriveSync.authorize(state.settings.googleClientId, 'silent', state.settings.googleClientSecret)
-    .then(() => GoogleDriveSync.syncNow(state, (merged) => {
-      const localSettings = state.settings;
-      state = merged;
-      state.settings = localSettings;
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-      renderCurrent();
-    }))
-    .catch(() => {});
+// Auto-restore saved access token OR silent-refresh Google Drive on native Android startup
+if (isAndroidNative() && state.settings.googleClientId) {
+  let restored = false;
+  try {
+    const savedJson = window.AndroidBridge.getSavedAccessTokenJson();
+    if (savedJson) {
+      const tok = JSON.parse(savedJson);
+      if (tok.accessToken) {
+        GoogleDriveSync.accessToken = tok.accessToken;
+        GoogleDriveSync.tokenExpiry = Date.now() + (Number(tok.expiresIn) || 3000) * 1000;
+        restored = true;
+        GoogleDriveSync.syncNow(state, (merged) => {
+          const localSettings = state.settings;
+          state = merged;
+          state.settings = localSettings;
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+          renderCurrent();
+        }).catch(() => {});
+      }
+    }
+  } catch (e) {}
+
+  if (!restored && window.AndroidBridge.hasSavedGoogleRefreshToken()) {
+    GoogleDriveSync.authorize(state.settings.googleClientId, 'silent', state.settings.googleClientSecret)
+      .then(() => GoogleDriveSync.syncNow(state, (merged) => {
+        const localSettings = state.settings;
+        state = merged;
+        state.settings = localSettings;
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+        renderCurrent();
+      }))
+      .catch(() => {});
+  }
 }
 
 // Re-sync countdown timers & Google Drive cleanly when returning to the app on mobile

@@ -20,11 +20,20 @@ import java.util.concurrent.Executors;
 
 /**
  * Lightweight 127.0.0.1 loopback HTTP server serving bundled assets/www/
- * and capturing RFC 8252 Google OAuth2 loopback callbacks cleanly.
+ * and synchronously completing RFC 8252 Google OAuth2 loopback callbacks.
  */
 public class LocalAppServer {
+    public static class OAuthOutcome {
+        public final boolean ok;
+        public final String message;
+        public OAuthOutcome(boolean ok, String message) {
+            this.ok = ok;
+            this.message = message;
+        }
+    }
+
     public interface OAuthCallbackListener {
-        void onOAuthCallback(String code, String state, String error);
+        OAuthOutcome onOAuthCallbackSync(String code, String state, String error);
     }
 
     private final AssetManager assets;
@@ -86,10 +95,9 @@ public class LocalAppServer {
             if (parts.length < 2) return;
             String fullPath = parts[1];
 
-            // Drain remaining request headers
             String line;
             while ((line = reader.readLine()) != null && !line.isEmpty()) {
-                // skip
+                // drain headers
             }
 
             String pathOnly = fullPath;
@@ -105,22 +113,31 @@ public class LocalAppServer {
                 String code = params.get("code");
                 String state = params.get("state");
                 String error = params.get("error");
-                if (oauthListener != null) {
-                    oauthListener.onOAuthCallback(code, state, error);
-                }
+                OAuthOutcome outcome = oauthListener != null
+                        ? oauthListener.onOAuthCallbackSync(code, state, error)
+                        : new OAuthOutcome(false, "应用回调未就绪");
+
+                String title = outcome.ok ? "Google 云盘授权成功" : "Google 授权失败";
+                String color = outcome.ok ? "#1b6b50" : "#b42318";
+                String safeMsg = escapeHtml(outcome.message == null ? "" : outcome.message);
+                String returnUrl = "intent://oauth-done#Intent;scheme=restartfitness;package=com.restart.fitness;end";
                 String html = "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"UTF-8\">"
                         + "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-                        + "<title>授权完成</title></head>"
+                        + "<title>" + title + "</title></head>"
                         + "<body style=\"font-family:sans-serif;text-align:center;padding:48px 20px;background:#f5f6f5;color:#121714;\">"
-                        + "<h2 style=\"color:#1b6b50;\">" + (error == null ? "Google 云盘授权成功" : "授权已取消或失败") + "</h2>"
-                        + "<p style=\"color:#58625d;margin-top:12px;\">正在返回「重启日志」App，您可以直接切换回 App 或关闭此页面。</p>"
+                        + "<div style=\"max-width:360px;margin:0 auto;background:#fff;border:1px solid #e3e7e4;border-radius:16px;padding:28px 20px;\">"
+                        + "<h2 style=\"color:" + color + ";margin:0 0 12px;\">" + title + "</h2>"
+                        + "<p style=\"color:#58625d;font-size:14px;line-height:1.6;margin:0 0 22px;\">" + safeMsg + "</p>"
+                        + "<a href=\"" + returnUrl + "\" style=\"display:block;padding:13px 18px;background:#1b6b50;color:#fff;text-decoration:none;border-radius:10px;font-weight:700;font-size:15px;\">点击返回「重启日志」App</a>"
+                        + "<p style=\"color:#8a948e;font-size:12px;margin-top:14px;\">若未自动跳转，点上方绿色按钮或直接从后台切回 App 即可。</p>"
+                        + "</div>"
+                        + (outcome.ok ? "<script>setTimeout(function(){window.location.href='" + returnUrl + "';},350);</script>" : "")
                         + "</body></html>";
                 sendResponse(out, "200 OK", "text/html; charset=utf-8", html.getBytes(StandardCharsets.UTF_8));
                 return;
             }
 
             if ("/".equals(pathOnly)) pathOnly = "/index.html";
-            // Prevent directory traversal
             if (pathOnly.contains("..")) {
                 sendResponse(out, "403 Forbidden", "text/plain; charset=utf-8", "Forbidden".getBytes(StandardCharsets.UTF_8));
                 return;
@@ -135,6 +152,10 @@ public class LocalAppServer {
             }
         } catch (Exception ignored) {
         }
+    }
+
+    private String escapeHtml(String s) {
+        return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
     }
 
     private void sendResponse(OutputStream out, String status, String mime, byte[] body) throws IOException {

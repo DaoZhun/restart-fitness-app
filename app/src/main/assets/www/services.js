@@ -223,6 +223,7 @@ const GoogleDriveSync = {
         this.pendingAuthResolve = resolve;
         this.pendingAuthReject = reject;
         window.__onAndroidGoogleAuth = (resp) => {
+          try { window.AndroidBridge.clearPendingAuthResult(); } catch (e) {}
           const resFn = this.pendingAuthResolve;
           const rejFn = this.pendingAuthReject;
           this.pendingAuthResolve = null;
